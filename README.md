@@ -1,0 +1,298 @@
+# one-autoscaler-provider
+
+A gRPC server that implements the Kubernetes cluster-autoscaler `externalgrpc`
+cloud provider on top of OpenNebula. It manages one node group of Talos worker
+VMs: cluster-autoscaler asks for N more nodes, this service creates VMs in
+OpenNebula, and deletes them again on scale-down.
+
+The wire protocol is the one shipped with cluster-autoscaler 1.36.2
+(`proto/`, copied unchanged). The server does not import the
+cluster-autoscaler module.
+
+## How a VM is created
+
+`NodeGroupIncreaseSize` validates the request against the maximum, records it
+and returns at once (cluster-autoscaler's `grpc_timeout` defaults to 5s). The
+whole delta is accepted or none of it. A background worker then, per VM:
+
+1. allocates the VM on HOLD from a generated template (name `<prefix><random>`),
+2. merges a CONTEXT carrying the per-VM Talos config (`USER_DATA`) into it,
+3. releases it.
+
+The Talos worker config given with `--worker-config-file` is patched so that
+`machine.kubelet.extraArgs.provider-id` is `one://<vmid>` in the v1alpha1
+document only. The kubelet therefore registers its Node with the provider id
+cluster-autoscaler expects, and nothing needs to patch Nodes afterwards. The
+config is checked at startup (it must hold exactly one v1alpha1 document the
+patcher can handle) and read once: to rotate the bootstrap token inside it,
+change the file and restart the process.
+
+With `--release=false` step 3 is skipped: the VM stays on HOLD with its
+CONTEXT written, so it can be inspected before anything boots. It still
+counts as a `creating` instance, so after `--placement-timeout` it is
+reported with error info and cluster-autoscaler deletes it.
+
+If any step after the allocation fails the VM is terminated with
+`terminate-hard`, and if the allocation itself fails there is no VM at all. In
+both cases the request does not disappear: it stays in the target size as a
+failed provision (see below), so cluster-autoscaler sees the error and backs
+the group off instead of asking again on every loop.
+
+## Failed provisions
+
+A failed provision is listed by `NodeGroupNodes` as an instance with the id
+`one://failed-<n>` (`n` counts up from a clock-based seed, so ids are not
+reused after a restart), state
+`creating` and error info: class 1 (out of resources) when the OpenNebula
+allocation failed, class 99 when a later step failed. It counts in the target
+size. cluster-autoscaler deletes instances with error info through
+`NodeGroupDeleteNodes`, which drops the failed provision without calling
+OpenNebula. If nobody removes it, it expires after 30 minutes
+(`one_autoscaler_failed_provisions_expired_total`). A restart forgets failed
+provisions. `one_autoscaler_failed_provisions` counts the current ones.
+
+If the terminate after a failed step fails too, the VM stays a member and is
+counted as such. It is reported with error info once it has been PENDING or on
+HOLD for `--placement-timeout`, while it is younger than
+`--provision-error-window`, and cluster-autoscaler deletes it then. An older one
+is `creating` without error info and is removed later through
+cluster-autoscaler's unregistered-node cleanup.
+
+## Membership and safety rules
+
+- A VM is a member only if the connected OpenNebula user owns it and its name
+  starts with `--name-prefix`. Nothing else is ever deleted. That rule also
+  adopts a VM of that user that someone created by hand with a matching name,
+  and it cannot tell two groups apart that share a user and overlap in prefix
+  (`pool-` and `pool-a-`). Run one node group per OpenNebula user and name
+  prefix, with prefixes that do not start with one another.
+- `NodeGroupForNode` answers only for provider ids `one://<vmid>` of current
+  members and for failed provisions. Every other Node (including the existing
+  tofu-managed ones with an empty provider id) gets an empty group id, which
+  means "not managed".
+- `NodeGroupDeleteNodes` resolves the VM by provider id only (cluster-autoscaler
+  sends fake nodes whose name and provider id are both the instance id; a name
+  is never trusted). It reads each VM from OpenNebula and refuses a VM that is
+  not owned by the user or lacks the prefix, with an error and before touching
+  anything. A VM that is already gone or already terminating counts as deleted,
+  duplicates in one call are collapsed, and repeating a call for a node that was
+  already deleted succeeds without another `terminate-hard`. A VM that is still
+  listed 10 minutes after `terminate-hard` is treated as live again, so the
+  next call retries it.
+- `NodeGroupDecreaseTargetSize` cancels requests the worker has not picked up,
+  then failed provisions, in that order. It refuses to go beyond them, because
+  that would delete a VM. cluster-autoscaler calls it when the target stays above
+  the number of registered nodes. A refusal on its scale-up timeout path is only
+  logged, but on its node-group-size fix path it aborts that autoscaler loop,
+  which is why failed provisions are cancellable.
+- `Refresh` re-lists the VMs within `--refresh-rpc-timeout` (default 3s, always
+  under cluster-autoscaler's 5s `grpc_timeout`). On a timeout or error it serves
+  the last good listing until `--refresh-staleness` has passed; then it returns
+  an error (which aborts that autoscaler loop). Listings never run at once.
+- Target size is the live member VMs plus accepted requests not yet allocated,
+  requests being allocated, and failed provisions.
+- Instance states: HOLD, PENDING, PROLOG and BOOT are `creating`; RUNNING is
+  `running`; VMs being terminated (EPILOG, SHUTDOWN, CLEANUP, DONE) are
+  `deleting`. SHUTDOWN_POWEROFF is not `deleting`.
+- Error info makes cluster-autoscaler delete the instance, so it is given only
+  to a VM that never became a node: PENDING or HOLD longer than
+  `--placement-timeout` (class 1 for PENDING, 99 for HOLD), or an LCM `*_FAILURE`
+  state or CLONING_FAILURE, in both cases only while the VM is younger than
+  `--provision-error-window` (class 99 for the failures). An older VM back in
+  PENDING (recreated or resumed) is `creating` without error info.
+  A member in UNKNOWN or BOOT_UNKNOWN is `running` without error info at any
+  age, and so is a member in a failure state older than the window: it may be a
+  working node that lost its host, and deleting it is an operator decision.
+  `one_autoscaler_failed_vms` counts members in a failure state.
+- Orphans are only reported, never deleted: `one_autoscaler_foreign_vms` (VMs of
+  the user without the prefix) and `one_autoscaler_orphan_leases` (used leases of
+  the reservation minus member VMs). The lease gauge is a heuristic: leases held
+  by anything else on the network count as orphans. It is refreshed by the
+  periodic sync only, and a failed lookup keeps the previous value
+  (`one_autoscaler_lease_errors_total`).
+
+## Flags
+
+Every flag also reads `ONE_AUTOSCALER_<FLAG>` (upper case, dashes to
+underscores); a flag wins over the environment. Identity values have no
+defaults and the process exits non-zero with every problem listed when one is
+missing.
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--listen` | `:8086` | gRPC address |
+| `--metrics-listen` | `:8080` | `/metrics` and `/healthz` |
+| `--xmlrpc-endpoint` | required | OpenNebula XML-RPC URL |
+| `--auth-file` | required | file holding `user:password` (never logged) |
+| `--node-group-id` | required | node group id |
+| `--min-size`, `--max-size` | `0`, required | group bounds |
+| `--pool-label` | required | key of the pool label and taint, a qualified label key such as `example.com/pool`; keys in the `kubernetes.io` and `k8s.io` namespaces (subdomains included) are refused, and `--node-labels` must not set it |
+| `--pool` | required | value of the pool label and taint (`NoSchedule`) |
+| `--name-prefix` | required | VM name prefix, the membership rule |
+| `--cpu`, `--memory-mb` | required | CPU and VCPU (a whole number), memory of each VM |
+| `--disk-image-id` | required | image of the system disk |
+| `--disk-size-mb` | `0` | disk size (0 keeps the image size) |
+| `--system-ds-id` | required | system datastore (`SCHED_DS_REQUIREMENTS`) |
+| `--vnet-id` | required | reservation virtual network of the NIC |
+| `--vm-group-id`, `--vm-group-role` | none | optional VM group, set together |
+| `--worker-config-file` | required | Talos worker machine config (read once) |
+| `--release` | `true` | release each new VM from HOLD after its CONTEXT update; `false` leaves it on HOLD (see below) |
+| `--placement-timeout` | `5m` | PENDING or HOLD time before a VM is reported failed |
+| `--provision-error-window` | `15m` | age up to which a failure state, or PENDING/HOLD past the placement timeout, counts as a failed provision; keep it equal to cluster-autoscaler's `--max-node-provision-time` and above `--placement-timeout` |
+| `--refresh-staleness` | `2m` | tolerated age of the last good listing |
+| `--refresh-rpc-timeout` | `3s` | listing budget inside the Refresh RPC; must be under 5s |
+| `--call-timeout` | `30s` | timeout of one OpenNebula call |
+| `--node-cpu`, `--node-memory`, `--node-pods` | `4`, `16Gi`, `110` | template node allocatable |
+| `--node-labels` | none | extra template node labels, `k=v,k=v` |
+| `--tls-cert`, `--tls-key`, `--tls-client-ca` | none | mTLS; all three or none |
+| `--node-gc` | `false` | delete pool Nodes whose VM is gone (see Node GC) |
+| `--node-gc-notready` | `10m` | how long a Node's Ready condition must be non-True before Node GC may delete it |
+
+With mTLS configured the server requires and verifies client certificates. The
+server certificate must carry a SAN that matches the address cluster-autoscaler
+dials (`address:` in its cloud config), or the client rejects the handshake.
+
+`--node-cpu`, `--node-memory` and `--node-pods` describe the node
+cluster-autoscaler simulates a scale-up with, and they are reported as both
+capacity and allocatable. A real node offers less than the VM has: the kubelet
+and the system reserve some. Set them to the allocatable values observed on a
+running node of this pool (`kubectl get node -o jsonpath='{.status.allocatable}'`),
+not to the VM size, or cluster-autoscaler will add nodes that cannot hold the pods
+it counted on. The template carries the pool label and taint and the labels
+from `--node-labels`; keep those equal to what the Talos worker config
+registers.
+
+`/healthz` on the metrics port is liveness only: it answers while the process
+runs, whether or not OpenNebula is reachable. Alert on
+`one_autoscaler_last_refresh_timestamp_seconds` for that.
+
+## Node GC
+
+Without a cloud-controller-manager nothing removes the Node object of a VM
+that was terminated, so it stays `NotReady` forever. With `--node-gc` the
+server deletes such Nodes itself, every 30 seconds, using the in-cluster
+service account. It is off by default, and the process fails at startup when
+it is on but no in-cluster config is available.
+
+A Node is deleted only when all of these hold:
+
+- its name starts with `--name-prefix` and its `spec.providerID` is
+  `one://<vmid>` (any other Node is never looked at);
+- the VM id was absent (or `DONE`) in the last two consecutive successful
+  listings. Presence is judged on the raw listing of every VM the user owns,
+  whatever its name, plus VMs this server created and has not seen listed
+  yet. Every successful listing counts, whether it came from the periodic
+  sync or a cluster-autoscaler `Refresh`; a sighting resets the count, and a
+  failed listing resets every count. A Node is first watched on the GC pass
+  that sees it, so only listings after that pass count;
+- the last successful listing is at most `--refresh-staleness` old (if it is
+  older, nothing is deleted and every count is reset);
+- its `Ready` condition has been non-True for at least `--node-gc-notready`,
+  by `lastTransitionTime`. A Node without a `Ready` condition is kept.
+
+The counts are read again right before each delete, which is skipped if the
+VM has been seen since or the listing went stale. The delete carries `uid` and `resourceVersion` preconditions, so a Node that
+changed since it was listed (for example became Ready) is left alone; a
+conflict or a Node already gone is not an error. Each deletion is logged with
+the Node name and VM id. Metrics: `one_autoscaler_node_gc_deleted_total`,
+`one_autoscaler_node_gc_candidates` (pool Nodes whose VM was missing from at
+least the last successful listing) and `one_autoscaler_node_gc_errors_total`.
+
+RBAC (not shipped in the Helm chart; grant it to the server's service
+account):
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: one-autoscaler-provider-node-gc
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, delete]
+```
+
+A ValidatingAdmissionPolicy that limits the service account's deletes to
+Nodes with the name prefix and a `one://` provider id is a sensible fence on
+top of it.
+
+## Configuring cluster-autoscaler
+
+Run cluster-autoscaler with `--cloud-provider=externalgrpc` and
+`--cloud-config=<file>`. The file:
+
+```yaml
+address: one-autoscaler-provider.example.svc:8086
+grpc_timeout: 5s
+# mTLS, all three or none:
+cert: /etc/ca-client/tls.crt
+key: /etc/ca-client/tls.key
+cacert: /etc/ca-client/ca.crt
+```
+
+Without `cert` the client connects without TLS; then restrict who can reach the
+port, because a caller can create and delete VMs.
+
+## Helm chart
+
+`chart/one-autoscaler-provider` deploys the server; it is published as
+`oci://ghcr.io/alekc/charts/one-autoscaler-provider` and documented in its own
+README. It can render the cloud-config Secret and a CiliumNetworkPolicy that
+admits only cluster-autoscaler to the gRPC port, and refuses to render a gRPC
+port with neither that policy nor mTLS unless told to.
+
+## Releasing
+
+A `v<semver>` tag runs `.github/workflows/release.yml`: the tests, then the
+image `ghcr.io/alekc/one-autoscaler-provider` (tags `vX.Y.Z` and `X.Y.Z`) and
+the chart `oci://ghcr.io/alekc/charts/one-autoscaler-provider` at `X.Y.Z`.
+
+A new GitHub Container Registry package is private. Visibility can only be
+changed in the GitHub web UI (the package's settings, "Change visibility"),
+not through the API, so the first release needs these steps once:
+
+1. Push `main` and wait for the `ci` workflow to pass.
+2. Tag and push, for example `git tag v0.1.0 && git push origin v0.1.0`, and
+   wait for the `release` workflow to pass.
+3. Make both packages public: `one-autoscaler-provider` and
+   `charts/one-autoscaler-provider`, each under the account's Packages tab.
+4. From a machine without ghcr credentials, check that anonymous pulls work:
+   `docker pull ghcr.io/alekc/one-autoscaler-provider:0.1.0` and
+   `helm pull oci://ghcr.io/alekc/charts/one-autoscaler-provider --version 0.1.0`.
+5. Pin the image digest from the release run's summary in your values
+   (`image.digest`).
+
+Later releases reuse the packages and keep their visibility.
+
+## Build and test
+
+```sh
+go vet ./...
+golangci-lint run ./...
+go test -race -count=1 ./...
+(cd contracttest && go test -count=1 ./...)
+docker build -t one-autoscaler-provider:dev .
+```
+
+`contracttest/` is a separate module. It builds `cmd/fake-one-server` (the
+service over an in-memory OpenNebula, not part of the image) and drives it
+through cluster-autoscaler 1.36.2's own externalgrpc client. It lives in its own
+module because both sides register the same protobuf package, so they cannot
+share a process, and so this module stays free of the cluster-autoscaler
+dependency.
+
+## Known limits
+
+- Accepted requests and failed provisions are held in memory. A restart loses
+  both; cluster-autoscaler asks again on its next loop. A VM left on HOLD by a
+  crash is reported failed after `--placement-timeout` if it is still younger
+  than `--provision-error-window`; either way it is cleaned up through
+  cluster-autoscaler (an older one via its unregistered-node cleanup).
+- The OpenNebula calls were verified against a fake and the goca and OpenNebula
+  7.0.1 sources only. Not exercised live: CONTEXT merge on a HOLD VM, resolving
+  the user id with `one.user.info(-1)`, and the kubelet registering with the
+  patched provider id.
+- Membership is decided from the last listing plus a re-read of each VM before it
+  is deleted; between listings the group can briefly differ from OpenNebula.
+- Pricing and per-group options are not implemented (`Unimplemented`, which
+  cluster-autoscaler tolerates); GPU calls return empty values.

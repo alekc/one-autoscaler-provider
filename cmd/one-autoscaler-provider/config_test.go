@@ -1,0 +1,170 @@
+package main
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+)
+
+func readOK(string) ([]byte, error) {
+	return []byte("version: v1alpha1\nmachine:\n  type: worker\n"), nil
+}
+
+func fullArgs() []string {
+	return []string{
+		"--xmlrpc-endpoint=https://one.example/RPC2", "--auth-file=/auth",
+		"--worker-config-file=/worker.yaml", "--node-group-id=pool-a",
+		"--pool-label=example.com/pool", "--pool=pool-a", "--min-size=0", "--max-size=5",
+		"--name-prefix=pool-a-", "--cpu=4", "--memory-mb=16384",
+		"--disk-image-id=11", "--system-ds-id=21", "--vnet-id=77",
+	}
+}
+
+func noEnv(string) string { return "" }
+
+func TestParseSettingsOK(t *testing.T) {
+	s, err := parseSettings(fullArgs(), noEnv, readOK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Group.VNet != 77 || s.Group.Max != 5 || s.Listen != ":8086" {
+		t.Fatalf("unexpected settings: %+v", s)
+	}
+	if s.Group.ProvisionErrorWindow != 15*time.Minute ||
+		s.Group.RefreshRPCTimeout != 3*time.Second || s.Group.KeepOnHold {
+		t.Fatalf("unexpected defaults: %+v", s.Group)
+	}
+}
+
+func TestParseSettingsNodeGC(t *testing.T) {
+	s, err := parseSettings(fullArgs(), noEnv, readOK)
+	if err != nil || s.NodeGC {
+		t.Fatalf("node gc must be off by default: %v %+v", err, s)
+	}
+	s, err = parseSettings(append(fullArgs(), "--node-gc"), noEnv, readOK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := s.NodeGCConfig
+	if !s.NodeGC || c.NotReady != 10*time.Minute || c.Prefix != "pool-a-" ||
+		c.MaxListingAge != 2*time.Minute {
+		t.Fatalf("node gc settings: %+v", s)
+	}
+	if _, err := parseSettings(append(fullArgs(), "--node-gc", "--node-gc-notready=0s"),
+		noEnv, readOK); err == nil {
+		t.Fatal("zero not-ready time: want error")
+	}
+}
+
+func TestParseSettingsRelease(t *testing.T) {
+	s, err := parseSettings(append(fullArgs(), "--release=false"), noEnv, readOK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Group.KeepOnHold {
+		t.Fatal("--release=false must keep new VMs on HOLD")
+	}
+	s, err = parseSettings(fullArgs(),
+		func(k string) string { return map[string]string{"ONE_AUTOSCALER_RELEASE": "false"}[k] },
+		readOK)
+	if err != nil || !s.Group.KeepOnHold {
+		t.Fatalf("env ONE_AUTOSCALER_RELEASE=false: %v %+v", err, s)
+	}
+	if _, err := parseSettings(fullArgs(),
+		func(k string) string { return map[string]string{"ONE_AUTOSCALER_RELEASE": "maybe"}[k] },
+		readOK); err == nil {
+		t.Fatal("bad bool in env: want error")
+	}
+}
+
+func TestParseSettingsEnvFallback(t *testing.T) {
+	env := map[string]string{
+		"ONE_AUTOSCALER_VNET_ID": "9", "ONE_AUTOSCALER_NODE_LABELS": "a=b,c=d",
+	}
+	args := []string{}
+	for _, a := range fullArgs() {
+		if !strings.HasPrefix(a, "--vnet-id") {
+			args = append(args, a)
+		}
+	}
+	s, err := parseSettings(append(args, "--node-labels=x=y"),
+		func(k string) string { return env[k] }, readOK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Group.VNet != 9 {
+		t.Fatalf("vnet = %d, want 9 from env", s.Group.VNet)
+	}
+	if s.Group.ExtraLabels["x"] != "y" || len(s.Group.ExtraLabels) != 1 {
+		t.Fatalf("flag must win over env: %v", s.Group.ExtraLabels)
+	}
+}
+
+func TestParseSettingsRejectsMissingIdentityValues(t *testing.T) {
+	for _, drop := range []string{
+		"--vnet-id", "--disk-image-id", "--name-prefix", "--system-ds-id",
+		"--xmlrpc-endpoint", "--auth-file", "--worker-config-file",
+		"--node-group-id", "--max-size", "--cpu", "--memory-mb", "--pool",
+		"--pool-label",
+	} {
+		var args []string
+		for _, a := range fullArgs() {
+			if !strings.HasPrefix(a, drop+"=") {
+				args = append(args, a)
+			}
+		}
+		if _, err := parseSettings(args, noEnv, readOK); err == nil {
+			t.Errorf("without %s: want error", drop)
+		}
+	}
+}
+
+func TestParseSettingsReportsPoolLabelWithOtherErrors(t *testing.T) {
+	var args []string
+	for _, a := range fullArgs() {
+		if !strings.HasPrefix(a, "--pool-label=") && !strings.HasPrefix(a, "--vnet-id=") {
+			args = append(args, a)
+		}
+	}
+	_, err := parseSettings(args, noEnv, readOK)
+	if err == nil || !strings.Contains(err.Error(), "pool label") ||
+		!strings.Contains(err.Error(), "vnet") {
+		t.Fatalf("want both the pool label and the vnet reported, got %v", err)
+	}
+}
+
+func TestParseSettingsRejectsBadInput(t *testing.T) {
+	bad := func(env map[string]string, args ...string) {
+		t.Helper()
+		_, err := parseSettings(append(fullArgs(), args...),
+			func(k string) string { return env[k] }, readOK)
+		if err == nil {
+			t.Errorf("args %v env %v: want error", args, env)
+		}
+	}
+	bad(nil, "--tls-cert=/c")
+	bad(nil, "--node-labels=novalue")
+	bad(map[string]string{"ONE_AUTOSCALER_MIN_SIZE": "x"})
+	bad(nil, "--vm-group-id=3")
+	bad(nil, "--cpu=1.5")
+	bad(nil, "--cpu=0")
+	bad(nil, "--refresh-rpc-timeout=5s")
+	bad(nil, "--provision-error-window=5m")
+	bad(nil, "--pool-label=-bad/key")
+	bad(nil, "--pool-label=a/b/c")
+	bad(nil, "--pool=not a value")
+	bad(nil, "--pool-label=node-role.kubernetes.io/worker")
+	bad(nil, "--pool-label=k8s.io/pool")
+	bad(nil, "--node-labels=example.com/pool=other")
+	bad(map[string]string{"ONE_AUTOSCALER_PROVISION_ERROR_WINDOW": "soon"})
+	if _, err := parseSettings(fullArgs(), noEnv,
+		func(string) ([]byte, error) { return nil, errors.New("nope") }); err == nil {
+		t.Error("unreadable worker config: want error")
+	}
+	if _, err := parseSettings(fullArgs(), noEnv, func(string) ([]byte, error) {
+		return []byte("apiVersion: v1alpha1\nkind: HostnameConfig\n"), nil
+	}); err == nil {
+		t.Error("worker config without a v1alpha1 document: want error at startup")
+	}
+}

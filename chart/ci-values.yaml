@@ -1,0 +1,47 @@
+image:
+  digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+
+existingSecrets:
+  one: one-autoscaler-provider-one
+  worker: one-autoscaler-provider-worker
+
+args:
+  node-group-id: pool-a
+  pool-label: example.com/pool
+  pool: pool-a
+  name-prefix: pool-a-
+  min-size: 0
+  max-size: 3
+  cpu: 4
+  memory-mb: 16384
+  disk-image-id: 11
+  disk-size-mb: 51200
+  system-ds-id: 21
+  vnet-id: 31
+  placement-timeout: 5m
+  provision-error-window: 15m
+  node-cpu: 3800m
+  node-memory: 15Gi
+  release: false
+  node-gc: true
+
+nodeSelector:
+  example.com/pool: general
+
+tolerations:
+  - key: example.com/dedicated
+    operator: Exists
+    effect: NoSchedule
+
+networkPolicy:
+  enabled: true
+  metricsFrom:
+    k8s:io.kubernetes.pod.namespace: monitoring
+    app.kubernetes.io/name: prometheus
+  xmlrpc:
+    - cidr: 192.0.2.10/32
+      port: 2633
+
+clusterAutoscaler:
+  cloudConfig:
+    create: true

@@ -1,0 +1,86 @@
+# one-autoscaler-provider chart
+
+Deploys the OpenNebula `externalgrpc` provider for cluster-autoscaler: one
+Deployment (a single replica, `Recreate`), a ServiceAccount, a Service with the
+gRPC (`8086`) and metrics (`8080`) ports, and optionally a CiliumNetworkPolicy
+and the cloud-config Secret cluster-autoscaler reads. It ships no RBAC: Node
+GC needs a ClusterRole with `nodes` `get`, `list`, `delete` bound to the
+ServiceAccount, which you create yourself (see the project README).
+
+## Install
+
+```sh
+helm install one-autoscaler-provider \
+  oci://ghcr.io/alekc/charts/one-autoscaler-provider --version 0.1.0 \
+  -n one-autoscaler -f my-values.yaml
+```
+
+## Values
+
+The schema (`values.schema.json`) rejects unknown keys and a missing required
+value at `helm template` / `install` time.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `image.repository` | `ghcr.io/alekc/one-autoscaler-provider` | image |
+| `image.tag` | chart `appVersion` | image tag |
+| `image.digest` | `""` | `sha256:...`; used instead of the tag when set |
+| `existingSecrets.one` | required | Secret with keys `endpoint` (XML-RPC URL, passed as `ONE_AUTOSCALER_XMLRPC_ENDPOINT`) and `auth` (`user:password`, mounted as the `--auth-file`) |
+| `existingSecrets.worker` | required | Secret with key `worker.yaml`, mounted as the `--worker-config-file` |
+| `args` | required keys below | provider flags without dashes, rendered as `--key=value`; `node-gc` and `release` are booleans |
+| `allowUnauthenticatedGRPC` | `false` | allow plain gRPC with no NetworkPolicy (see below) |
+| `ports.grpc`, `ports.metrics` | `8086`, `8080` | container and Service ports |
+| `service.type` | `ClusterIP` | the only type the schema accepts |
+| `serviceAccount.create`, `.name`, `.annotations` | `true`, fullname, `{}` | the ServiceAccount; its token is mounted only when `args.node-gc` is true |
+| `resources` | small requests, 256Mi limit | container resources |
+| `nodeSelector`, `tolerations`, `affinity`, `priorityClassName` | empty | scheduling |
+| `podSecurityContext`, `securityContext` | restricted PSS | security contexts |
+| `extraVolumes`, `extraVolumeMounts` | `[]` | for example the mTLS files for `args.tls-*` |
+| `networkPolicy.enabled` | `false` | render a CiliumNetworkPolicy |
+| `networkPolicy.grpcFrom` | upstream chart labels for release `cluster-autoscaler` with `cloudProvider: externalgrpc` | pods allowed to reach gRPC |
+| `networkPolicy.metricsFrom` | `{}` | pods allowed to scrape metrics; empty adds no rule |
+| `networkPolicy.allowHostProbes` | `true` | let the kubelet reach the probes |
+| `networkPolicy.dnsSelectors` | `k8s-app` `kube-dns` and `node-local-dns` in `kube-system` | DNS pods; may be empty when `dns.toHost` is true |
+| `networkPolicy.dns.toHost` | `false` | also allow DNS to the `host` entity, for a node-local resolver on the host network |
+| `networkPolicy.dns.ports` | `["53"]` | DNS ports, allowed over UDP and TCP |
+| `networkPolicy.xmlrpc` | `[]`, at least one when enabled | `{cidr, port}` of the OpenNebula endpoint |
+| `clusterAutoscaler.cloudConfig.create` | `false` | render the cloud-config Secret (plain gRPC only) |
+| `clusterAutoscaler.cloudConfig.name` | `cluster-autoscaler-cloud-config` | its name; key `cloud-config` |
+| `clusterAutoscaler.cloudConfig.grpcTimeout` | `5s` | `grpc_timeout` in it |
+
+The gRPC port can create and delete VMs, so rendering fails unless it is
+protected: set `networkPolicy.enabled`, or the `args.tls-cert`, `tls-key` and
+`tls-client-ca` mTLS args, or opt out with `allowUnauthenticatedGRPC: true`.
+
+With the `tls-*` args, `clusterAutoscaler.cloudConfig.create` is refused: the
+cloud-config must then carry the client `cert`, `key` and `cacert`, so create
+that Secret yourself. `chart/ci-values-mtls.yaml` shows the mTLS values.
+
+Endpoint selectors without a `k8s:io.kubernetes.pod.namespace` label match
+pods in the release namespace only. With `args.node-gc` true the policy also
+allows egress to the `kube-apiserver` entity. The default DNS selectors cover
+CoreDNS and a pod-networked NodeLocal DNSCache (Cilium LocalRedirectPolicy).
+
+The Secret volumes use `defaultMode: 288`, which is `0440` in decimal.
+
+`args` must hold `node-group-id`, `pool-label`, `pool`, `name-prefix`,
+`max-size`, `cpu`, `memory-mb`, `disk-image-id`, `system-ds-id` and `vnet-id`;
+`listen`, `metrics-listen`, `xmlrpc-endpoint`, `auth-file` and
+`worker-config-file` are set by the chart and refused here. Example:
+
+```yaml
+args:
+  node-group-id: pool-a
+  pool-label: example.com/pool
+  pool: pool-a
+  name-prefix: pool-a-
+  max-size: 3
+  cpu: 4
+  memory-mb: 16384
+  disk-image-id: 11
+  system-ds-id: 21
+  vnet-id: 31
+  node-gc: true
+```
+
+`chart/ci-values.yaml` is a complete example used by CI.

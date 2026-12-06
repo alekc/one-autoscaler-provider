@@ -1,0 +1,113 @@
+image:
+  repository: ghcr.io/alekc/one-autoscaler-provider
+  # Defaults to the chart appVersion.
+  tag: ""
+  # sha256:<64 hex>; when set it is used instead of the tag.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  # Defaults to the fullname.
+  name: ""
+  annotations: {}
+
+# Secrets the chart reads but never creates. Both are required.
+existingSecrets:
+  # Keys: endpoint (XML-RPC URL) and auth (user:password).
+  one: ""
+  # Key: worker.yaml (Talos worker machine config).
+  worker: ""
+
+# Provider flags without the leading dashes, rendered as --key=value; the
+# chart sets listen, metrics-listen, xmlrpc-endpoint, auth-file and
+# worker-config-file itself. Example in the chart README.
+args: {}
+
+ports:
+  grpc: 8086
+  metrics: 8080
+
+service:
+  type: ClusterIP
+
+# A gRPC caller can create and delete VMs. The chart refuses to render
+# unless networkPolicy.enabled, the tls-* args, or this is set.
+allowUnauthenticatedGRPC: false
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 48Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+podAnnotations: {}
+podLabels: {}
+priorityClassName: ""
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# Defaults satisfy the restricted Pod Security Standard.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  runAsNonRoot: true
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+  seccompProfile:
+    type: RuntimeDefault
+
+extraVolumes: []
+extraVolumeMounts: []
+
+networkPolicy:
+  # Renders a CiliumNetworkPolicy (cilium.io/v2).
+  enabled: false
+  # Pods allowed to reach the gRPC port, same namespace unless the labels
+  # name one (k8s:io.kubernetes.pod.namespace). Default: the upstream
+  # cluster-autoscaler chart, release cluster-autoscaler, cloudProvider
+  # externalgrpc.
+  grpcFrom:
+    app.kubernetes.io/name: externalgrpc-cluster-autoscaler
+    app.kubernetes.io/instance: cluster-autoscaler
+  # Pods allowed to scrape the metrics port; empty adds no rule.
+  metricsFrom: {}
+  # Lets the kubelet on the node reach the probes on the metrics port.
+  allowHostProbes: true
+  # DNS endpoints; node-local-dns too, for a LocalRedirectPolicy from kube-dns.
+  dnsSelectors:
+    - k8s:io.kubernetes.pod.namespace: kube-system
+      k8s-app: kube-dns
+    - k8s:io.kubernetes.pod.namespace: kube-system
+      k8s-app: node-local-dns
+  dns:
+    # Also allow DNS to the node itself (a hostNetwork resolver).
+    toHost: false
+    ports: ["53"]
+  # OpenNebula XML-RPC endpoints; at least one when enabled.
+  xmlrpc: []
+    # - cidr: 192.0.2.10/32
+    #   port: 2633
+
+clusterAutoscaler:
+  cloudConfig:
+    # Renders the cloud-config Secret cluster-autoscaler mounts. Plain gRPC
+    # only: with the tls-* args, manage the cloud-config yourself.
+    create: false
+    name: cluster-autoscaler-cloud-config
+    grpcTimeout: 5s

@@ -1,0 +1,30 @@
+image:
+  tag: 0.1.0
+
+existingSecrets:
+  one: one-autoscaler-provider-one
+  worker: one-autoscaler-provider-worker
+
+args:
+  node-group-id: pool-a
+  pool-label: example.com/pool
+  pool: pool-a
+  name-prefix: pool-a-
+  max-size: 3
+  cpu: 4
+  memory-mb: 16384
+  disk-image-id: 11
+  system-ds-id: 21
+  vnet-id: 31
+  tls-cert: /etc/one-autoscaler/tls/tls.crt
+  tls-key: /etc/one-autoscaler/tls/tls.key
+  tls-client-ca: /etc/one-autoscaler/tls/ca.crt
+
+extraVolumes:
+  - name: tls
+    secret:
+      secretName: one-autoscaler-provider-tls
+extraVolumeMounts:
+  - name: tls
+    mountPath: /etc/one-autoscaler/tls
+    readOnly: true

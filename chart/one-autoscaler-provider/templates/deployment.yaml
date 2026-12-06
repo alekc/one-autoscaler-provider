@@ -1,0 +1,124 @@
+{{- include "oap.validate" . }}
+{{- $one := required "existingSecrets.one is required" .Values.existingSecrets.one }}
+{{- $worker := required "existingSecrets.worker is required" .Values.existingSecrets.worker }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "oap.fullname" . }}
+  labels:
+    {{- include "oap.labels" . | nindent 4 }}
+spec:
+  # One instance only: accepted requests are held in memory.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "oap.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "oap.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "oap.serviceAccountName" . }}
+      automountServiceAccountToken: {{ include "oap.nodeGC" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: provider
+          image: {{ include "oap.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --listen=:{{ .Values.ports.grpc }}
+            - --metrics-listen=:{{ .Values.ports.metrics }}
+            - --auth-file=/etc/one-autoscaler/one/auth
+            - --worker-config-file=/etc/one-autoscaler/worker/worker.yaml
+            {{- range $k, $v := .Values.args }}
+            - {{ printf "--%s=%s" $k (include "oap.argValue" $v) | quote }}
+            {{- end }}
+          env:
+            - name: ONE_AUTOSCALER_XMLRPC_ENDPOINT
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $one }}
+                  key: endpoint
+          ports:
+            - name: grpc
+              containerPort: {{ .Values.ports.grpc }}
+              protocol: TCP
+            - name: http-metrics
+              containerPort: {{ .Values.ports.metrics }}
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http-metrics
+            periodSeconds: 20
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http-metrics
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: one
+              mountPath: /etc/one-autoscaler/one
+              readOnly: true
+            - name: worker
+              mountPath: /etc/one-autoscaler/worker
+              readOnly: true
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: one
+          secret:
+            secretName: {{ $one }}
+            # 288 is octal 0440, written in decimal: YAML 1.1 and 1.2
+            # parsers read a leading-zero octal differently.
+            defaultMode: 288
+            items:
+              - key: auth
+                path: auth
+        - name: worker
+          secret:
+            secretName: {{ $worker }}
+            # 288 is octal 0440, written in decimal: YAML 1.1 and 1.2
+            # parsers read a leading-zero octal differently.
+            defaultMode: 288
+            items:
+              - key: worker.yaml
+                path: worker.yaml
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

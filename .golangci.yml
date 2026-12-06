@@ -1,0 +1,22 @@
+version: "2"
+
+linters:
+  enable:
+    - bodyclose
+    - errorlint
+    - gosec
+    - misspell
+    - noctx
+    - revive
+    - unconvert
+  exclusions:
+    paths:
+      - proto
+    rules:
+      - linters: [revive]
+        text: "exported (method|function|type|const)"
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

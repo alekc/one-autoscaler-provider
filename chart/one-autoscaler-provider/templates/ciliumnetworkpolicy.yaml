@@ -1,0 +1,76 @@
+{{- with .Values.networkPolicy }}
+{{- if .enabled }}
+{{- if not .xmlrpc }}
+{{- fail "networkPolicy.xmlrpc needs at least one cidr and port when networkPolicy.enabled" }}
+{{- end }}
+{{- $toHost := (default dict .dns).toHost }}
+{{- if not (or .dnsSelectors $toHost) }}
+{{- fail "networkPolicy needs dnsSelectors or dns.toHost for DNS" }}
+{{- end }}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ include "oap.fullname" $ }}
+  labels:
+    {{- include "oap.labels" $ | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "oap.selectorLabels" $ | nindent 6 }}
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            {{- toYaml .grpcFrom | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: {{ $.Values.ports.grpc | quote }}
+              protocol: TCP
+    {{- with .metricsFrom }}
+    - fromEndpoints:
+        - matchLabels:
+            {{- toYaml . | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: {{ $.Values.ports.metrics | quote }}
+              protocol: TCP
+    {{- end }}
+    {{- if .allowHostProbes }}
+    - fromEntities:
+        - host
+      toPorts:
+        - ports:
+            - port: {{ $.Values.ports.metrics | quote }}
+              protocol: TCP
+    {{- end }}
+  egress:
+    {{- with .dnsSelectors }}
+    - toEndpoints:
+        {{- range . }}
+        - matchLabels:
+            {{- toYaml . | nindent 12 }}
+        {{- end }}
+      toPorts:
+        - ports:
+            {{- include "oap.dnsPorts" $ | trim | nindent 12 }}
+    {{- end }}
+    {{- if $toHost }}
+    - toEntities:
+        - host
+      toPorts:
+        - ports:
+            {{- include "oap.dnsPorts" $ | trim | nindent 12 }}
+    {{- end }}
+    {{- if eq (include "oap.nodeGC" $) "true" }}
+    - toEntities:
+        - kube-apiserver
+    {{- end }}
+    {{- range .xmlrpc }}
+    - toCIDR:
+        - {{ .cidr }}
+      toPorts:
+        - ports:
+            - port: {{ .port | quote }}
+              protocol: TCP
+    {{- end }}
+{{- end }}
+{{- end }}

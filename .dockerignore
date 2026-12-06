@@ -1,0 +1,7 @@
+.git
+.claude
+contracttest
+cmd/fake-one-server
+*.md
+.github
+chart

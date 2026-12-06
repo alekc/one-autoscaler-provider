@@ -1,0 +1,82 @@
+{{- define "oap.name" -}}
+{{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{- define "oap.fullname" -}}
+{{- if .Values.fullnameOverride }}
+{{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" }}
+{{- else }}
+{{- $name := default .Chart.Name .Values.nameOverride }}
+{{- if contains $name .Release.Name }}
+{{- .Release.Name | trunc 63 | trimSuffix "-" }}
+{{- else }}
+{{- printf "%s-%s" .Release.Name $name | trunc 63 | trimSuffix "-" }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- define "oap.labels" -}}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
+{{ include "oap.selectorLabels" . }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end }}
+
+{{/* Selector labels are immutable after the first install. */}}
+{{- define "oap.selectorLabels" -}}
+app.kubernetes.io/name: {{ include "oap.name" . }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
+
+{{- define "oap.serviceAccountName" -}}
+{{- if .Values.serviceAccount.create }}
+{{- default (include "oap.fullname" .) .Values.serviceAccount.name }}
+{{- else }}
+{{- required "serviceAccount.name is required when serviceAccount.create is false" .Values.serviceAccount.name }}
+{{- end }}
+{{- end }}
+
+{{- define "oap.image" -}}
+{{- if .Values.image.digest }}
+{{- printf "%s@%s" .Values.image.repository .Values.image.digest }}
+{{- else }}
+{{- printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) }}
+{{- end }}
+{{- end }}
+
+{{/* "true" when the provider runs the Node GC (args.node-gc, a boolean). */}}
+{{- define "oap.nodeGC" -}}
+{{- if index .Values.args "node-gc" }}true{{ else }}false{{ end }}
+{{- end }}
+
+{{/* "true" when any tls-* arg is set, so the gRPC port needs mTLS. */}}
+{{- define "oap.tls" -}}
+{{- $a := .Values.args }}
+{{- if or (index $a "tls-cert") (index $a "tls-key") (index $a "tls-client-ca") }}true{{ else }}false{{ end }}
+{{- end }}
+
+{{/* Refuses settings that would expose or misconfigure the gRPC port. */}}
+{{- define "oap.validate" -}}
+{{- $tls := eq (include "oap.tls" .) "true" }}
+{{- if not (or .Values.networkPolicy.enabled $tls .Values.allowUnauthenticatedGRPC) }}
+{{- fail "the gRPC port can create and delete VMs: set networkPolicy.enabled, the tls-* args, or allowUnauthenticatedGRPC=true" }}
+{{- end }}
+{{- if and .Values.clusterAutoscaler.cloudConfig.create $tls }}
+{{- fail "clusterAutoscaler.cloudConfig.create renders a plain gRPC cloud-config; with the tls-* args manage the cloud-config (cert, key, cacert) yourself" }}
+{{- end }}
+{{- end }}
+
+{{/* Cilium port entries for DNS: every configured port, UDP and TCP. */}}
+{{- define "oap.dnsPorts" -}}
+{{- range (default (list "53") (default dict .Values.networkPolicy.dns).ports) }}
+- port: {{ . | toString | quote }}
+  protocol: UDP
+- port: {{ . | toString | quote }}
+  protocol: TCP
+{{- end }}
+{{- end }}
+
+{{/* An args value as text; whole numbers never in exponent form. */}}
+{{- define "oap.argValue" -}}
+{{- if kindIs "float64" . }}{{ int64 . }}{{ else }}{{ . }}{{ end }}
+{{- end }}
