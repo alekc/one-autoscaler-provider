@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- An INFO log line, `vm terminate sent` with the VM `id` and `name`, for each
+  `terminate-hard` a delete request sends.
+- Chart value `clusterAutoscaler.cloudConfig.tls` (`cert`, `key`, `cacert`).
+  When set, the rendered cloud-config carries them, so the chart can create the
+  cloud-config for an mTLS provider.
+- Unit tests for the mTLS server (no certificate, a certificate from another
+  CA, a good certificate) and a contract test for a provider restart.
+- A `govulncheck` job in CI for both modules.
+- README sections on turning on mTLS and on availability.
+
+### Changed
+
+- The Go toolchain is pinned to go1.26.11 in both modules, and the image
+  builder is pinned to that version by digest.
+- The chart no longer refuses `clusterAutoscaler.cloudConfig.create` with the
+  `tls-*` args. It now requires `cloudConfig.tls` then, requires the three
+  paths together, and refuses them without the `tls-*` args.
+
 ## 0.3.0
 
 ### Added

@@ -434,6 +434,26 @@ cacert: /etc/ca-client/ca.crt
 Without `cert` the client connects without TLS; then restrict who can reach the
 port, because a caller can create and delete VMs.
 
+### Turning on mTLS
+
+1. Issue a server certificate and a client certificate from a CA both sides
+   trust. The server certificate needs the `server auth` usage and a SAN that
+   matches the host in `address:` (for the chart, `<fullname>.<namespace>.svc`).
+   The client certificate needs `client auth`.
+2. Mount the server pair and the CA that signed the client certificate into
+   the provider pod and pass `--tls-cert`, `--tls-key` and `--tls-client-ca`
+   (the chart takes them as `args.tls-*`). The server then refuses a client
+   without a certificate from that CA.
+3. Mount the client pair and the CA that signed the server certificate into
+   the cluster-autoscaler pod and set `cert`, `key` and `cacert` in its
+   cloud config. The chart renders them from `clusterAutoscaler.cloudConfig.tls`
+   when `clusterAutoscaler.cloudConfig.create` is set; the three paths are
+   paths inside the cluster-autoscaler pod.
+
+Both sides read the files once, at start. After a renewal, restart both pods
+(a reloader that watches the Secret does it). Until then the old certificates
+stay in use.
+
 ## Helm chart
 
 `chart/one-autoscaler-provider` deploys the server; it is published as
@@ -483,6 +503,26 @@ through cluster-autoscaler 1.36.2's own externalgrpc client. It lives in its own
 module because both sides register the same protobuf package, so they cannot
 share a process, and so this module stays free of the cluster-autoscaler
 dependency.
+
+## Availability
+
+The Deployment runs one replica, by design. The queue of accepted requests,
+the marks on VMs already sent `terminate-hard` and the failed-provision
+placeholders live in memory, so two replicas would disagree about all three.
+Both would also run Node GC and CSR approval. Do not scale it up; a restart is
+the recovery path.
+
+A restart loses the queued requests that the worker had not started and the
+placeholders of failed provisions. cluster-autoscaler sees the lower target
+and asks again on its next loop. It does not lose VMs: the new process lists
+them from OpenNebula by name prefix and owner, so a VM that was created and
+released is counted and reported as before, and no second one is made for it.
+
+A VM left on HOLD without user data, because the process died between the
+allocation and the context update, is also rediscovered and counted. It is
+reported as creating until it is older than `--placement-timeout`, then as
+failed (`one-stuck-on-hold`), which makes cluster-autoscaler delete it. The
+new process never fills in its user data or releases it.
 
 ## Known limits
 
