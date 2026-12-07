@@ -523,6 +523,9 @@ allocation and the context update, is also rediscovered and counted. It is
 reported as creating until it is older than `--placement-timeout`, then as
 failed (`one-stuck-on-hold`), which makes cluster-autoscaler delete it. The
 new process never fills in its user data or releases it.
+A HOLD VM already older than `--provision-error-window`, for example after a
+long outage, is not flagged and needs manual cleanup. A graceful stop during a
+provision rolls the in-flight VM back, and cluster-autoscaler asks again.
 
 ## Known limits
 
