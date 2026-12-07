@@ -32,7 +32,7 @@ value at `helm template` / `install` time.
 | `ports.grpc`, `ports.metrics` | `8086`, `8080` | container and Service ports |
 | `service.type` | `ClusterIP` | the only type the schema accepts |
 | `serviceAccount.create`, `.name`, `.annotations` | `true`, fullname, `{}` | the ServiceAccount; its token is mounted only when `args.node-gc` is true or `bootstrapToken.ttl` is set |
-| `bootstrapToken.ttl` | `""` | lifetime (`1m` to `1h`) of a per-VM bootstrap token; empty leaves the feature off and the flag unset (see below) |
+| `bootstrapToken.ttl` | `""` | lifetime (whole minutes, `1m` to `55m`, so clock skew stays under a one-hour admission cap) of a per-VM bootstrap token; empty leaves the feature off and the flag unset (see below) |
 | `bootstrapToken.groups` | `""` | `auth-extra-groups` of those tokens, comma separated; empty keeps the provider default `system:bootstrappers:nodes` |
 | `deploymentAnnotations` | `{}` | annotations of the Deployment (`podAnnotations` is for the pods) |
 | `resources` | small requests, 256Mi limit | container resources |

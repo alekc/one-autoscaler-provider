@@ -48,9 +48,10 @@ resources:
     memory: 256Mi
 
 # Per-VM Kubernetes bootstrap tokens. Empty ttl leaves the feature off (the
-# worker config must then carry cluster.token). When set (1m to 1h), the
+# worker config must then carry cluster.token). When set (whole minutes, 1m to 55m), the
 # provider creates one Secret per VM in kube-system: you must grant it
-# create on secrets there. See the chart README.
+# create on secrets there. 55m leaves room for clock skew under an
+# admission policy capping expiry at one hour. See the chart README.
 bootstrapToken:
   ttl: ""
   # Comma separated; empty keeps the flag default system:bootstrappers:nodes.

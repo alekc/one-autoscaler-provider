@@ -23,5 +23,3 @@ annotations:
       description: bootstrapToken.ttl and bootstrapToken.groups enable per-VM bootstrap tokens
     - kind: added
       description: deploymentAnnotations for the Deployment metadata
-    - kind: added
-      description: Initial chart with Deployment, Service, ServiceAccount, optional CiliumNetworkPolicy and cloud-config Secret

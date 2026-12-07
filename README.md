@@ -149,9 +149,9 @@ missing.
 | `--node-labels` | none | extra template node labels, `k=v,k=v` |
 | `--tls-cert`, `--tls-key`, `--tls-client-ca` | none | mTLS; all three or none |
 | `--node-gc` | `false` | delete pool Nodes whose VM is gone (see Node GC) |
-| `--bootstrap-token-ttl` | `0` | lifetime of a per-VM bootstrap token, from `1m` to `1h`; `0` turns minting off (see Bootstrap tokens) |
-| `--bootstrap-token-groups` | `system:bootstrappers:nodes` | `auth-extra-groups` of each token, comma separated; every item must match `^system:bootstrappers:[a-z0-9:-]{0,255}[a-z0-9]$` |
 | `--node-gc-notready` | `10m` | how long a Node's Ready condition must be non-True before Node GC may delete it |
+| `--bootstrap-token-ttl` | `0` | lifetime of a per-VM bootstrap token, from `1m` to `55m` (headroom for clock skew under an admission policy capping expiry at one hour); `0` turns minting off (see Bootstrap tokens) |
+| `--bootstrap-token-groups` | `system:bootstrappers:nodes` | `auth-extra-groups` of each token, comma separated; every item must match `^system:bootstrappers:[a-z0-9:-]{0,255}[a-z0-9]$` |
 
 With mTLS configured the server requires and verifies client certificates. The
 server certificate must carry a SAN that matches the address cluster-autoscaler
@@ -225,11 +225,11 @@ top of it.
 
 By default every VM boots with the same `cluster.token` from the worker
 config, a long-lived credential. With `--bootstrap-token-ttl` (opt in, `0`
-disables it, otherwise `1m` to `1h`) the server mints one token per VM
+disables it, otherwise `1m` to `55m`) the server mints one token per VM
 instead. After the VM exists on HOLD and before its CONTEXT is written, it
 creates a Secret `bootstrap-token-<id>` in `kube-system` and sets
 `cluster.token` of that VM's config to `<id>.<secret>`. The token expires
-after the TTL, and the Kubernetes token cleaner deletes the Secret then.
+after the TTL, and the token cleaner (below) deletes the Secret then.
 Nothing else is read, updated or deleted: the only API call is a Secret
 create. If minting fails the VM is terminated like any other failed step and
 the request becomes a failed provision.
@@ -244,9 +244,16 @@ id, the expiry and the VM id, never the secret. Metrics:
 `one_autoscaler_bootstrap_tokens_minted_total` and
 `one_autoscaler_bootstrap_token_errors_total`.
 
-Choose a TTL longer than a VM takes to boot and join (a first boot can take
-minutes), and keep it short. A token whose VM failed later in the create path
+The TTL clock starts when the token is minted, while the VM is still on HOLD.
+It must cover the wait until placement (up to `--placement-timeout`) plus
+boot to Ready; a first boot can take minutes. Keep it as short as that
+allows. A token whose VM failed later in the create path
 is not deleted by the server; it expires on its own.
+
+Expired Secrets are removed by the `tokencleaner` controller of
+kube-controller-manager. It is off by default upstream and on in kubeadm and
+Talos clusters. Without it expired Secrets accumulate in `kube-system`;
+authentication still refuses them.
 
 It needs the in-cluster config, like the Node GC. Grant the server's service
 account a Role in `kube-system` (not shipped in the Helm chart):
