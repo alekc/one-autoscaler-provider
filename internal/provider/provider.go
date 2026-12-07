@@ -473,7 +473,7 @@ func (s *Server) NodeGroupDeleteNodes(ctx context.Context, req *pb.NodeGroupDele
 		return nil, err
 	}
 
-	var todo []int
+	var todo []one.VM
 	seen := map[int]bool{}
 	dropped := map[string]bool{}
 	for _, n := range req.GetNodes() {
@@ -491,18 +491,19 @@ func (s *Server) NodeGroupDeleteNodes(ctx context.Context, req *pb.NodeGroupDele
 			continue
 		}
 		seen[id] = true
-		del, err := s.deletable(ctx, id)
+		v, del, err := s.deletable(ctx, id)
 		if err != nil {
 			return nil, err
 		}
 		if del {
-			todo = append(todo, id)
+			todo = append(todo, v)
 		}
 	}
-	for _, id := range todo {
-		if err := s.terminate(ctx, id); err != nil {
-			return nil, status.Errorf(codes.Unavailable, "terminate %d: %v", id, err)
+	for _, v := range todo {
+		if err := s.terminate(ctx, v.ID); err != nil {
+			return nil, status.Errorf(codes.Unavailable, "terminate %d: %v", v.ID, err)
 		}
+		s.log.Info("vm terminate sent", "id", v.ID, "name", v.Name)
 	}
 	s.mu.Lock()
 	s.dropPlaceholdersLocked(dropped)
@@ -511,16 +512,17 @@ func (s *Server) NodeGroupDeleteNodes(ctx context.Context, req *pb.NodeGroupDele
 	return &pb.NodeGroupDeleteNodesResponse{}, nil
 }
 
-// deletable reports whether id is a live member to terminate. The VM is
+// deletable returns the VM and whether it is a live member to terminate. It is
 // read from OpenNebula, not the snapshot, so a renamed or reassigned VM is
 // caught. A VM that is gone or on its way out is fine (false, nil); a VM
 // that exists and is not ours is an error.
-func (s *Server) deletable(ctx context.Context, id int) (bool, error) {
+func (s *Server) deletable(ctx context.Context, id int) (one.VM, bool, error) {
 	s.mu.Lock()
 	sent := s.deletingLocked(id, s.now())
 	s.mu.Unlock()
 	if sent {
-		return false, nil
+		s.log.Debug("vm already sent terminate", "id", id)
+		return one.VM{}, false, nil
 	}
 	cctx, cancel := context.WithTimeout(ctx, s.cfg.CallTimeout)
 	defer cancel()
@@ -528,19 +530,22 @@ func (s *Server) deletable(ctx context.Context, id int) (bool, error) {
 	switch {
 	case errors.Is(err, one.ErrNotFound):
 		s.forget(id)
-		return false, nil
+		s.log.Debug("vm already gone", "id", id)
+		return one.VM{}, false, nil
 	case err != nil:
-		return false, status.Errorf(codes.Unavailable, "info %d: %v", id, err)
+		return one.VM{}, false, status.Errorf(codes.Unavailable, "info %d: %v", id, err)
 	case v.State == one.StateDone:
 		s.forget(id)
-		return false, nil
+		s.log.Debug("vm already gone", "id", id)
+		return one.VM{}, false, nil
 	case !s.isMemberVM(v):
-		return false, status.Errorf(codes.FailedPrecondition,
+		return one.VM{}, false, status.Errorf(codes.FailedPrecondition,
 			"vm %d is not a member of group %q", id, s.cfg.GroupID)
 	case v.Terminating():
-		return false, nil
+		s.log.Debug("vm already terminating", "id", id)
+		return one.VM{}, false, nil
 	}
-	return true, nil
+	return v, true, nil
 }
 
 func (s *Server) forget(id int) {
