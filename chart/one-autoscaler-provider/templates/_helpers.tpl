@@ -74,14 +74,14 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- $cc := .Values.clusterAutoscaler.cloudConfig }}
 {{- $ct := default dict $cc.tls }}
 {{- $set := list }}
-{{- range $k := list "cert" "key" "cacert" }}{{- if trim (toString (index $ct $k)) }}{{- $set = append $set $k }}{{- end }}{{- end }}
-{{- if and $set (ne (len $set) 3) }}
+{{- range $k := list "cert" "key" "cacert" }}{{- if and (index $ct $k) (trim (toString (index $ct $k))) }}{{- $set = append $set $k }}{{- end }}{{- end }}
+{{- if and $cc.create $set (ne (len $set) 3) }}
 {{- fail "clusterAutoscaler.cloudConfig.tls.cert, key and cacert must be set together" }}
 {{- end }}
 {{- if and $cc.create $tls (not $set) }}
 {{- fail "the tls-* args make the gRPC port require client certificates: set clusterAutoscaler.cloudConfig.tls.cert, key and cacert, or manage the cloud-config yourself with create=false" }}
 {{- end }}
-{{- if and $set (not $tls) }}
+{{- if and $cc.create $set (not $tls) }}
 {{- fail "clusterAutoscaler.cloudConfig.tls is set but the tls-* args are not: a TLS client cannot talk to a plain gRPC server" }}
 {{- end }}
 {{- end }}

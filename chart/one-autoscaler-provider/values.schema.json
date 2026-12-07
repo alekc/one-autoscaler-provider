@@ -194,7 +194,7 @@
       "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
       "maxLength": 253
     },
-    "absPath": { "type": "string", "pattern": "^(/[^\\s\"'#:]+)?$" },
+    "absPath": { "type": "string", "pattern": "^(\\s*|/[^\\s\"'#:]+)$" },
     "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
     "labels": { "type": "object", "additionalProperties": { "type": "string" } }
   }

@@ -103,6 +103,12 @@ jobs:
             --set clusterAutoscaler.cloudConfig.tls.cert=/a \
             --set clusterAutoscaler.cloudConfig.tls.key=/b \
             --set clusterAutoscaler.cloudConfig.tls.cacert=/c
+          # a null path is unset, so the set is partial
+          expect_fail -f chart/ci-values-mtls.yaml --set clusterAutoscaler.cloudConfig.tls.cert=null
+          # tls is ignored while create is false
+          helm template x "$c" -n ns -f chart/ci-values-mtls.yaml \
+            --set clusterAutoscaler.cloudConfig.create=false \
+            --set clusterAutoscaler.cloudConfig.tls.key= > /dev/null
           # create with the tls-* args but no cloudConfig.tls
           expect_fail -f chart/ci-values-mtls.yaml \
             --set clusterAutoscaler.cloudConfig.tls.cert= \
