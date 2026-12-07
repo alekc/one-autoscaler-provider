@@ -4,6 +4,7 @@ package one
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"time"
 )
 
@@ -54,6 +55,8 @@ type VM struct {
 	State    int
 	LCMState int
 	Created  time.Time
+	// IPs are the addresses of every NIC (IP, IP6, IP6_GLOBAL, IP6_ULA).
+	IPs []netip.Addr
 }
 
 // InFailure reports a *_FAILURE LCM state or the CLONING_FAILURE VM state.

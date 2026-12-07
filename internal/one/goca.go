@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/OpenNebula/one/src/oca/go/src/goca"
 	oneerr "github.com/OpenNebula/one/src/oca/go/src/goca/errors"
 	"github.com/OpenNebula/one/src/oca/go/src/goca/parameters"
+	"github.com/OpenNebula/one/src/oca/go/src/goca/schemas/shared"
 	"github.com/OpenNebula/one/src/oca/go/src/goca/schemas/vm"
 )
 
@@ -35,7 +38,29 @@ func fromGoca(v *vm.VM) VM {
 		ID: v.ID, UID: v.UID, Name: v.Name,
 		State: v.StateRaw, LCMState: v.LCMStateRaw,
 		Created: time.Unix(int64(v.STime), 0),
+		IPs:     nicIPs(v),
 	}
+}
+
+// nicAddrKeys are the NIC attributes that hold an address of the VM.
+var nicAddrKeys = []shared.NICKeys{shared.IP, shared.IP6, shared.IP6_GLOBAL, shared.IP6_ULA}
+
+// nicIPs returns the addresses of every NIC. A value that does not parse is
+// skipped: it can only make a later IP match fail.
+func nicIPs(v *vm.VM) []netip.Addr {
+	var out []netip.Addr
+	for _, nic := range v.Template.GetNICs() {
+		for _, k := range nicAddrKeys {
+			s, err := nic.GetStr(string(k))
+			if err != nil || s == "" {
+				continue
+			}
+			if a, err := netip.ParseAddr(strings.TrimSpace(s)); err == nil {
+				out = append(out, a.Unmap())
+			}
+		}
+	}
+	return out
 }
 
 func (g *Goca) UserID(ctx context.Context) (int, error) {

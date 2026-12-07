@@ -1,0 +1,28 @@
+package provider
+
+import (
+	"slices"
+	"sort"
+
+	"github.com/alekc/one-autoscaler-provider/internal/one"
+)
+
+// PoolVMsByName returns the members of the last successful listing named
+// name, ordered by id. It never calls OpenNebula. fresh is false when no
+// listing has succeeded yet or the last one is older than StaleBound.
+func (s *Server) PoolVMsByName(name string) (vms []one.VM, fresh bool) {
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fresh = s.listSeq > 0 && !s.refreshedAt.IsZero() &&
+		now.Sub(s.refreshedAt) <= s.cfg.StaleBound
+	// Only the snapshot: a VM created here and not listed yet has no NICs.
+	for _, v := range s.snapshot {
+		if v.Name == name {
+			v.IPs = slices.Clone(v.IPs)
+			vms = append(vms, v)
+		}
+	}
+	sort.Slice(vms, func(i, j int) bool { return vms[i].ID < vms[j].ID })
+	return vms, fresh
+}

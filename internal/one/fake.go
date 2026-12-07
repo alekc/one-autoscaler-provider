@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"regexp"
 	"sort"
 	"sync"
@@ -96,6 +97,15 @@ func (f *Fake) Set(id, state, lcm int) {
 	defer f.mu.Unlock()
 	if v, ok := f.vms[id]; ok {
 		v.State, v.LCMState = state, lcm
+	}
+}
+
+// SetIPs replaces the NIC addresses of a VM.
+func (f *Fake) SetIPs(id int, ips ...netip.Addr) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if v, ok := f.vms[id]; ok {
+		v.IPs = append([]netip.Addr(nil), ips...)
 	}
 }
 
