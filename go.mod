@@ -2,6 +2,8 @@ module github.com/alekc/one-autoscaler-provider
 
 go 1.26.0
 
+toolchain go1.26.11
+
 require (
 	github.com/OpenNebula/one/src/oca/go/src/goca v0.0.0-20251022075948-708c69158a46
 	github.com/prometheus/client_golang v1.25.0
