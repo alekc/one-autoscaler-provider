@@ -74,7 +74,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- $cc := .Values.clusterAutoscaler.cloudConfig }}
 {{- $ct := default dict $cc.tls }}
 {{- $set := list }}
-{{- range $k := list "cert" "key" "cacert" }}{{- if index $ct $k }}{{- $set = append $set $k }}{{- end }}{{- end }}
+{{- range $k := list "cert" "key" "cacert" }}{{- if trim (toString (index $ct $k)) }}{{- $set = append $set $k }}{{- end }}{{- end }}
 {{- if and $set (ne (len $set) 3) }}
 {{- fail "clusterAutoscaler.cloudConfig.tls.cert, key and cacert must be set together" }}
 {{- end }}

@@ -60,7 +60,7 @@ protected: set `networkPolicy.enabled`, or the `args.tls-cert`, `tls-key` and
 With the `tls-*` args and `clusterAutoscaler.cloudConfig.create`, the three
 `cloudConfig.tls` paths are required, and they are refused without the `tls-*`
 args (a TLS client against a plain server). They must be set all together.
-Mount the files into the cluster-autoscaler pod yourself; both sides read them
+`cloudConfig.tls` is ignored when `create` is false. Mount the files into the cluster-autoscaler pod yourself; both sides read them
 at start, so a renewal needs a restart. `chart/ci-values-mtls.yaml` shows the
 mTLS values.
 
