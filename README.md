@@ -150,6 +150,7 @@ missing.
 | `--tls-cert`, `--tls-key`, `--tls-client-ca` | none | mTLS; all three or none |
 | `--node-gc` | `false` | delete pool Nodes whose VM is gone (see Node GC) |
 | `--node-gc-notready` | `10m` | how long a Node's Ready condition must be non-True before Node GC may delete it |
+| `--csr-approve` | `false` | approve kubelet serving CSRs of pool Nodes whose IP SANs are their VM's NIC addresses (see Kubelet serving CSRs) |
 | `--bootstrap-token-ttl` | `0` | lifetime of a per-VM bootstrap token, from `1m` to `55m` (headroom for clock skew under an admission policy capping expiry at one hour); `0` turns minting off (see Bootstrap tokens) |
 | `--bootstrap-token-groups` | `system:bootstrappers:nodes` | `auth-extra-groups` of each token, comma separated; every item must match `^system:bootstrappers:[a-z0-9:-]{0,255}[a-z0-9]$` |
 
@@ -220,6 +221,90 @@ rules:
 A ValidatingAdmissionPolicy that limits the service account's deletes to
 Nodes with the name prefix and a `one://` provider id is a sensible fence on
 top of it.
+
+## Kubelet serving CSRs
+
+A kubelet with `rotate-server-certificates` asks for its serving certificate
+through a CSR for the signer `kubernetes.io/kubelet-serving`, and someone has
+to approve it. A generic approver can check the node name against a pattern
+but cannot tell which IP addresses belong to which node, so an IP-only
+request, or one that names a node and another node's IP, gets through or is
+left to a human. With `--csr-approve` (off by default) the server approves
+the requests of pool Nodes itself, because the OpenNebula listing tells it
+which addresses each pool VM has. It uses the in-cluster service account,
+like the Node GC, and fails at startup without an in-cluster config.
+
+It watches CSRs of that signer and looks only at those whose `spec.username`
+starts with `system:node:` followed by `--name-prefix`; every other CSR is
+ignored. It approves a request when all of these hold, and otherwise leaves
+it Pending. It never denies anything.
+
+- the PEM `CERTIFICATE REQUEST` parses and its signature is valid;
+- the subject common name is `spec.username` and the organization is exactly
+  `system:nodes`, and `spec.groups` contains `system:nodes`;
+- the usages include `server auth` and are among `digital signature`,
+  `key encipherment` and `server auth`;
+- there is no email or URI SAN, at least one IP SAN, and at most one DNS SAN,
+  which must be the node name (the username without `system:node:`);
+- `spec.expirationSeconds` is unset or at most 367 days;
+- the last successful listing is at most `--refresh-staleness` old;
+- exactly one VM in that listing has the node name (OpenNebula does not
+  enforce unique names, and two VMs of one name are never approved), and
+  that VM is `ACTIVE`;
+- every IP SAN is an address of one of that VM's NICs (`IP`, `IP6`,
+  `IP6_GLOBAL`, `IP6_ULA`; NIC aliases do not count).
+
+So the node name in the username is paired with the VM of that name, and
+the addresses in the certificate with that VM's NICs. A static Node outside
+the pool, or a pool Node asking for another VM's address, gets nothing.
+
+The approver only reads the listing the server already keeps; it never
+calls OpenNebula. A new VM is approvable after the first listing that shows
+it ACTIVE: the periodic sync runs every minute, and every cluster-autoscaler
+`Refresh` lists too. While the listing is stale, the VM is not listed yet
+or not ACTIVE, the request is retried with backoff (1s doubling to 30s)
+until 10 minutes after the CSR was created, then left Pending. Any other
+failed check is final at once. Either way it is logged once at info with
+the reason and counted. The approval condition has the reason
+`OneAutoscalerProviderApprove` and names the VM id. Metrics:
+`one_autoscaler_csr_approved_total`,
+`one_autoscaler_csr_rejected_total{reason}` (`invalid_request`, `subject`,
+`groups`, `usages`, `sans`, `expiration`, `vm_not_unique`, `ip_mismatch`,
+and on giving up `listing_stale`, `vm_not_found`, `vm_not_active`) and
+`one_autoscaler_csr_errors_total`.
+
+Outside this feature: that the kubelet holding `system:node:<name>` really
+runs on the VM of that name. That binding is made when the node gets its
+client certificate (bootstrap token and node-client CSR approval, see
+Bootstrap tokens). Whoever holds a pool node's client credential can get a
+serving certificate for that node's own addresses, and no others.
+
+A cluster-wide approver for the same signer must not approve pool usernames,
+or it approves what this one leaves Pending. A ValidatingAdmissionPolicy on
+`certificatesigningrequests/approval` can enforce the split: only the
+provider's service account may approve `system:node:<name-prefix>*`, and it
+may approve nothing else.
+
+RBAC (not shipped in the Helm chart; bind it to the server's service
+account):
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: one-autoscaler-provider-csr-approve
+rules:
+  - apiGroups: [certificates.k8s.io]
+    resources: [certificatesigningrequests]
+    verbs: [get, list, watch]
+  - apiGroups: [certificates.k8s.io]
+    resources: [certificatesigningrequests/approval]
+    verbs: [update]
+  - apiGroups: [certificates.k8s.io]
+    resources: [signers]
+    resourceNames: [kubernetes.io/kubelet-serving]
+    verbs: [approve]
+```
 
 ## Bootstrap tokens
 
@@ -385,8 +470,11 @@ dependency.
   cluster-autoscaler (an older one via its unregistered-node cleanup).
 - The OpenNebula calls were verified against a fake and the goca and OpenNebula
   7.0.1 sources only. Not exercised live: CONTEXT merge on a HOLD VM, resolving
-  the user id with `one.user.info(-1)`, and the kubelet registering with the
-  patched provider id.
+  the user id with `one.user.info(-1)`, the kubelet registering with the
+  patched provider id, and the NIC addresses in the `one.vmpool.info`
+  listing that CSR approval matches against. If a listing lacked them,
+  every pool CSR would fail with `ip_mismatch` and stay Pending, never be
+  approved wrongly.
 - Membership is decided from the last listing plus a re-read of each VM before it
   is deleted; between listings the group can briefly differ from OpenNebula.
 - Pricing and per-group options are not implemented (`Unimplemented`, which
