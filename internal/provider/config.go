@@ -3,6 +3,7 @@
 package provider
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"regexp"
@@ -11,8 +12,14 @@ import (
 
 	"k8s.io/apimachinery/pkg/util/validation"
 
+	"github.com/alekc/one-autoscaler-provider/internal/bootstrap"
 	"github.com/alekc/one-autoscaler-provider/internal/userdata"
 )
+
+// TokenMinter creates the bootstrap token of one VM.
+type TokenMinter interface {
+	Mint(ctx context.Context, vmID int) (bootstrap.Token, error)
+}
 
 var (
 	dns1123   = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
@@ -45,6 +52,9 @@ type Config struct {
 	// KeepOnHold leaves a new VM on HOLD after its CONTEXT update, so the
 	// CONTEXT can be inspected before anything boots.
 	KeepOnHold bool
+	// Tokens, when set, mints a bootstrap token for each new VM and puts it
+	// in cluster.token. Nil leaves cluster.token as the worker config has it.
+	Tokens TokenMinter
 
 	// Template node shown to cluster-autoscaler.
 	NodeCPU     string
@@ -137,7 +147,7 @@ func (c *Config) Validate() error {
 	}
 	if len(c.WorkerConfig) == 0 {
 		bad("worker config is empty")
-	} else if _, err := userdata.Patch(c.WorkerConfig, "one://1"); err != nil {
+	} else if _, err := userdata.Patch(c.WorkerConfig, "one://1", ""); err != nil {
 		bad("worker config: %v", err)
 	}
 	if c.NodeCPU == "" || c.NodeMemory == "" || c.NodePods <= 0 {

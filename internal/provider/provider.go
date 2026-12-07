@@ -742,10 +742,23 @@ func (s *Server) handleJob(ctx context.Context) {
 	s.log.Info("vm created", "id", id, "name", name)
 }
 
-// configure sets the user data of a HOLD VM and releases it unless
-// KeepOnHold is set. It returns the failing step.
+// configure mints the VM's bootstrap token when enabled, sets the user data
+// of a HOLD VM and releases it unless KeepOnHold is set. It returns the
+// failing step.
 func (s *Server) configure(id int, call func() (context.Context, context.CancelFunc)) (string, error) {
-	ud, err := userdata.Patch(s.cfg.WorkerConfig, instanceID(id))
+	token := ""
+	if s.cfg.Tokens != nil {
+		cctx, cancel := call()
+		tok, err := s.cfg.Tokens.Mint(cctx, id)
+		cancel()
+		if err != nil {
+			s.m.BootstrapErrors.Inc()
+			return "mint bootstrap token for", err
+		}
+		s.m.BootstrapMinted.Inc()
+		token = tok.Value()
+	}
+	ud, err := userdata.Patch(s.cfg.WorkerConfig, instanceID(id), token)
 	if err != nil {
 		return "user data for", err
 	}

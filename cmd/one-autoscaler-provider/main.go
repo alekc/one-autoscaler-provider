@@ -18,9 +18,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"k8s.io/client-go/kubernetes"
-	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
 
+	"github.com/alekc/one-autoscaler-provider/internal/bootstrap"
 	"github.com/alekc/one-autoscaler-provider/internal/nodegc"
 	"github.com/alekc/one-autoscaler-provider/internal/one"
 	"github.com/alekc/one-autoscaler-provider/internal/provider"
@@ -32,18 +32,15 @@ const (
 	gcEvery   = 30 * time.Second
 )
 
-// nodeClient returns the in-cluster Node client, the only cluster access.
-func nodeClient() (typedcorev1.NodeInterface, error) {
+// coreClient returns the in-cluster client, the only cluster access. It is
+// needed by the Node GC and by bootstrap token minting.
+func coreClient() (kubernetes.Interface, error) {
 	rc, err := rest.InClusterConfig()
 	if err != nil {
-		return nil, fmt.Errorf("node gc needs in-cluster config: %w", err)
+		return nil, fmt.Errorf("node gc and bootstrap tokens need in-cluster config: %w", err)
 	}
 	rc.UserAgent = "one-autoscaler-provider"
-	cs, err := kubernetes.NewForConfig(rc)
-	if err != nil {
-		return nil, err
-	}
-	return cs.CoreV1().Nodes(), nil
+	return kubernetes.NewForConfig(rc)
 }
 
 func main() {
@@ -83,17 +80,23 @@ func run() error {
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	var kube kubernetes.Interface
+	if cfg.NodeGC || cfg.BootstrapTTL > 0 {
+		if kube, err = coreClient(); err != nil {
+			return err
+		}
+	}
+	if cfg.BootstrapTTL > 0 {
+		cfg.Group.Tokens = bootstrap.New(kube.CoreV1().Secrets(bootstrap.Namespace),
+			cfg.BootstrapTTL, cfg.BootstrapGroups, log, nil)
+	}
 	srv, err := provider.New(cfg.Group, client, uid, log, provider.NewMetrics(reg))
 	if err != nil {
 		return err
 	}
 	var gc *nodegc.Collector
 	if cfg.NodeGC {
-		nodes, err := nodeClient()
-		if err != nil {
-			return err
-		}
-		if gc, err = nodegc.New(cfg.NodeGCConfig, nodes, srv, log,
+		if gc, err = nodegc.New(cfg.NodeGCConfig, kube.CoreV1().Nodes(), srv, log,
 			nodegc.NewMetrics(reg)); err != nil {
 			return err
 		}
@@ -106,7 +109,7 @@ func run() error {
 		return err
 	}
 	log.Info("serving", "listen", cfg.Listen, "uid", uid, "mtls", tc != nil,
-		"node_gc", gc != nil)
+		"node_gc", gc != nil, "bootstrap_token_ttl", cfg.BootstrapTTL.String())
 
 	ctx, cancelAll := context.WithCancel(ctx)
 	defer cancelAll()

@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -12,7 +13,15 @@ import (
 	"github.com/alekc/one-autoscaler-provider/internal/nodegc"
 	"github.com/alekc/one-autoscaler-provider/internal/provider"
 	"github.com/alekc/one-autoscaler-provider/internal/serve"
+	"github.com/alekc/one-autoscaler-provider/internal/userdata"
 )
+
+const (
+	minTokenTTL = time.Minute
+	maxTokenTTL = time.Hour
+)
+
+var groupRe = regexp.MustCompile(`^system:bootstrappers:[a-z0-9:-]{0,255}[a-z0-9]$`)
 
 // settings is everything the command line and environment provide.
 type settings struct {
@@ -24,6 +33,10 @@ type settings struct {
 	Group         provider.Config
 	NodeGC        bool
 	NodeGCConfig  nodegc.Config
+	// BootstrapTTL is the lifetime of a per-VM bootstrap token; 0 disables
+	// minting.
+	BootstrapTTL    time.Duration
+	BootstrapGroups []string
 }
 
 // flagSet registers flags whose defaults come from ONE_AUTOSCALER_<NAME>
@@ -143,6 +156,10 @@ func parseSettings(args []string, env func(string) string, readFile func(string)
 		"delete pool Nodes whose VM is gone (needs in-cluster nodes get/list/delete)")
 	gcNotReady := f.dur("node-gc-notready", 10*time.Minute,
 		"how long a pool Node must be NotReady before the Node GC may delete it")
+	tokenTTL := f.dur("bootstrap-token-ttl", 0,
+		"lifetime of a per-VM bootstrap token, 1m to 1h; 0 disables minting")
+	tokenGroups := f.str("bootstrap-token-groups", "system:bootstrappers:nodes",
+		"auth-extra-groups of each bootstrap token, comma separated")
 	if err := f.fs.Parse(args); err != nil {
 		return nil, err
 	}
@@ -194,10 +211,39 @@ func parseSettings(args []string, env func(string) string, readFile func(string)
 			errs = append(errs, err)
 		}
 	}
+	s.BootstrapTTL = *tokenTTL
+	errs = append(errs, validateBootstrap(s, *tokenGroups, wc)...)
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
 	return s, nil
+}
+
+// validateBootstrap checks the bootstrap token flags. With minting off, the
+// worker config must carry its own cluster.token.
+func validateBootstrap(s *settings, groups string, workerCfg []byte) []error {
+	var errs []error
+	ttl := s.BootstrapTTL
+	if ttl != 0 && (ttl < minTokenTTL || ttl > maxTokenTTL) {
+		errs = append(errs, fmt.Errorf(
+			"--bootstrap-token-ttl %s must be 0 or between %s and %s", ttl, minTokenTTL, maxTokenTTL))
+	}
+	for _, g := range strings.Split(groups, ",") {
+		if !groupRe.MatchString(g) {
+			errs = append(errs, fmt.Errorf(
+				"--bootstrap-token-groups: %q must match %s", g, groupRe))
+			continue
+		}
+		s.BootstrapGroups = append(s.BootstrapGroups, g)
+	}
+	if ttl == 0 && len(workerCfg) > 0 {
+		// A parse error is reported by the group config check already.
+		if ok, err := userdata.HasClusterToken(workerCfg); err == nil && !ok {
+			errs = append(errs, errors.New("worker config has no cluster.token: "+
+				"set one, or enable per-VM tokens with --bootstrap-token-ttl"))
+		}
+	}
+	return errs
 }
 
 // readAuth returns the "user:password" token from path.

@@ -15,6 +15,8 @@ type Metrics struct {
 	RefreshErrors       prometheus.Counter
 	LeaseErrors         prometheus.Counter
 	PlaceholderExpiries prometheus.Counter
+	BootstrapMinted     prometheus.Counter
+	BootstrapErrors     prometheus.Counter
 	Allocations         *prometheus.CounterVec
 	Terminations        *prometheus.CounterVec
 }
@@ -47,6 +49,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			"Failed reservation lease lookups."),
 		PlaceholderExpiries: c("one_autoscaler_failed_provisions_expired_total",
 			"Failed provisions dropped by the safety expiry."),
+		BootstrapMinted: c("one_autoscaler_bootstrap_tokens_minted_total",
+			"Bootstrap tokens minted for new VMs."),
+		BootstrapErrors: c("one_autoscaler_bootstrap_token_errors_total",
+			"Failed bootstrap token mints."),
 		Allocations: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "one_autoscaler_allocations_total",
 			Help: "VM allocations by result."}, []string{"result"}),
@@ -58,6 +64,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		reg.MustRegister(m.Target, m.Members, m.Queued, m.ForeignVMs,
 			m.OrphanLeases, m.FailedVMs, m.Placeholders, m.LastRefresh,
 			m.RefreshErrors, m.LeaseErrors, m.PlaceholderExpiries,
+			m.BootstrapMinted, m.BootstrapErrors,
 			m.Allocations, m.Terminations)
 	}
 	return m

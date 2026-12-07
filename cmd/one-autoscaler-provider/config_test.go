@@ -8,7 +8,8 @@ import (
 )
 
 func readOK(string) ([]byte, error) {
-	return []byte("version: v1alpha1\nmachine:\n  type: worker\n"), nil
+	return []byte("version: v1alpha1\nmachine:\n  type: worker\n" +
+		"cluster:\n  token: abcdef.0123456789abcdef\n"), nil
 }
 
 func fullArgs() []string {
@@ -166,5 +167,79 @@ func TestParseSettingsRejectsBadInput(t *testing.T) {
 		return []byte("apiVersion: v1alpha1\nkind: HostnameConfig\n"), nil
 	}); err == nil {
 		t.Error("worker config without a v1alpha1 document: want error at startup")
+	}
+}
+
+func readNoToken(string) ([]byte, error) {
+	return []byte("version: v1alpha1\nmachine:\n  type: worker\n"), nil
+}
+
+func TestParseSettingsBootstrapDefaults(t *testing.T) {
+	s, err := parseSettings(fullArgs(), noEnv, readOK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.BootstrapTTL != 0 || len(s.BootstrapGroups) != 1 ||
+		s.BootstrapGroups[0] != "system:bootstrappers:nodes" {
+		t.Fatalf("defaults: %v %v", s.BootstrapTTL, s.BootstrapGroups)
+	}
+}
+
+func TestParseSettingsBootstrapTTL(t *testing.T) {
+	for ttl, ok := range map[string]bool{
+		"0": true, "59s": false, "1m": true, "20m": true, "1h": true,
+		"61m": false, "2h": false, "-5m": false,
+	} {
+		_, err := parseSettings(append(fullArgs(), "--bootstrap-token-ttl="+ttl), noEnv, readOK)
+		if (err == nil) != ok {
+			t.Errorf("ttl %s: err = %v, want ok = %v", ttl, err, ok)
+		}
+	}
+	env := func(k string) string {
+		if k == "ONE_AUTOSCALER_BOOTSTRAP_TOKEN_TTL" {
+			return "15m"
+		}
+		return ""
+	}
+	s, err := parseSettings(fullArgs(), env, readNoToken)
+	if err != nil || s.BootstrapTTL != 15*time.Minute {
+		t.Fatalf("env ttl: %v %+v", err, s)
+	}
+}
+
+func TestParseSettingsBootstrapGroups(t *testing.T) {
+	for groups, ok := range map[string]bool{
+		"system:bootstrappers:nodes":                             true,
+		"system:bootstrappers:nodes,system:bootstrappers:pool-a": true,
+		"system:bootstrappers:a:b-c":                             true,
+		"system:masters":                                         false,
+		"system:bootstrappers:":                                  false,
+		"system:bootstrappers:x-":                                false,
+		"system:bootstrappers:Nodes":                             false,
+		"system:bootstrappers:nodes,":                            false,
+		"":                                                       false,
+		"system:bootstrappers:nodes,system:masters":              false,
+	} {
+		_, err := parseSettings(append(fullArgs(), "--bootstrap-token-groups="+groups), noEnv, readOK)
+		if (err == nil) != ok {
+			t.Errorf("groups %q: err = %v, want ok = %v", groups, err, ok)
+		}
+	}
+}
+
+func TestParseSettingsNeedsClusterTokenWithoutMinting(t *testing.T) {
+	_, err := parseSettings(fullArgs(), noEnv, readNoToken)
+	if err == nil || !strings.Contains(err.Error(), "cluster.token") {
+		t.Fatalf("err = %v, want a cluster.token error", err)
+	}
+	args := append(fullArgs(), "--bootstrap-token-ttl=20m")
+	if _, err := parseSettings(args, noEnv, readNoToken); err != nil {
+		t.Fatalf("minting on must not need cluster.token: %v", err)
+	}
+	empty := func(string) ([]byte, error) {
+		return []byte("version: v1alpha1\ncluster:\n  token: \"\"\n"), nil
+	}
+	if _, err := parseSettings(fullArgs(), noEnv, empty); err == nil {
+		t.Fatal("an empty cluster.token must be refused")
 	}
 }

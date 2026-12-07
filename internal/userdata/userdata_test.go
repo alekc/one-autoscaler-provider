@@ -47,7 +47,7 @@ func decode(t *testing.T, s string) string {
 }
 
 func TestPatchSetsProviderID(t *testing.T) {
-	out, err := Patch([]byte(worker), "one://4242")
+	out, err := Patch([]byte(worker), "one://4242", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestPatchSetsProviderID(t *testing.T) {
 }
 
 func TestPatchLeavesOtherDocumentsByteIdentical(t *testing.T) {
-	out, err := Patch([]byte(worker), "one://7")
+	out, err := Patch([]byte(worker), "one://7", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestPatchLeavesOtherDocumentsByteIdentical(t *testing.T) {
 func TestPatchOverwritesExistingProviderID(t *testing.T) {
 	in := strings.Replace(worker, "rotate-server-certificates: \"true\"",
 		"provider-id: one://1", 1)
-	out, err := Patch([]byte(in), "one://9")
+	out, err := Patch([]byte(in), "one://9", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestPatchOverwritesExistingProviderID(t *testing.T) {
 
 func TestPatchCreatesMissingKubeletBlock(t *testing.T) {
 	in := "version: v1alpha1\nmachine:\n  type: worker\n"
-	out, err := Patch([]byte(in), "one://3")
+	out, err := Patch([]byte(in), "one://3", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestPatchSeparatorForms(t *testing.T) {
 			"v1 second":   other + "\n" + sep + v1,
 			"leading sep": sep + v1 + "---\n" + other,
 		} {
-			out, err := Patch([]byte(in), "one://5")
+			out, err := Patch([]byte(in), "one://5", "")
 			if err != nil {
 				t.Errorf("%s/%s: %v", name, order, err)
 				continue
@@ -152,7 +152,7 @@ func TestPatchNotSeparators(t *testing.T) {
 		"hash glued":     "version: v1alpha1\n---#x\n",
 		"inline content": "version: v1alpha1\n--- foo: bar\nkind: X\n",
 	} {
-		if _, err := Patch([]byte(in), "one://1"); err == nil {
+		if _, err := Patch([]byte(in), "one://1", ""); err == nil {
 			t.Errorf("%s: want error", name)
 		}
 	}
@@ -166,7 +166,7 @@ func TestPatchNullMappings(t *testing.T) {
 		"tilde":          "version: v1alpha1\nmachine:\n  kubelet:\n    extraArgs: ~\n",
 		"explicit null":  "version: v1alpha1\nmachine: null\n",
 	} {
-		out, err := Patch([]byte(in), "one://8")
+		out, err := Patch([]byte(in), "one://8", "")
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
 			continue
@@ -184,11 +184,91 @@ func TestPatchErrors(t *testing.T) {
 		"machine scalar": "version: v1alpha1\nmachine: x\n",
 	}
 	for name, in := range cases {
-		if _, err := Patch([]byte(in), "one://1"); err == nil {
+		if _, err := Patch([]byte(in), "one://1", ""); err == nil {
 			t.Errorf("%s: want error", name)
 		}
 	}
-	if _, err := Patch([]byte(worker), ""); err == nil {
+	if _, err := Patch([]byte(worker), "", ""); err == nil {
 		t.Error("empty provider id: want error")
+	}
+}
+
+// clusterToken decodes out and returns cluster.token of its v1alpha1 doc.
+func clusterToken(t *testing.T, out string) string {
+	t.Helper()
+	var d struct {
+		Cluster struct {
+			Token string `yaml:"token"`
+		} `yaml:"cluster"`
+	}
+	first, _, _ := strings.Cut(decode(t, out), "\n---\n")
+	if err := yaml.Unmarshal([]byte(first), &d); err != nil {
+		t.Fatal(err)
+	}
+	return d.Cluster.Token
+}
+
+func TestPatchSetsClusterToken(t *testing.T) {
+	out, err := Patch([]byte(worker), "one://4", "abcdef.0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := clusterToken(t, out); got != "abcdef.0123456789abcdef" {
+		t.Fatalf("cluster.token = %q", got)
+	}
+	text := decode(t, out)
+	if !strings.Contains(text, "provider-id: one://4") ||
+		!strings.Contains(text, "token: abcdef.0123456789abcdef") ||
+		!strings.Contains(text, "endpoint: https://192.0.2.1:6443") {
+		t.Fatalf("patch lost a field:\n%s", text)
+	}
+}
+
+func TestPatchLeavesClusterTokenWhenEmpty(t *testing.T) {
+	in := strings.Replace(worker, "    id: Zm9v\n", "    id: Zm9v\n    token: keep01.0123456789abcdef\n", 1)
+	out, err := Patch([]byte(in), "one://4", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := clusterToken(t, out); got != "keep01.0123456789abcdef" {
+		t.Fatalf("cluster.token = %q, want it untouched", got)
+	}
+}
+
+func TestPatchCreatesMissingClusterMap(t *testing.T) {
+	in := "version: v1alpha1\nmachine:\n  type: worker\n"
+	out, err := Patch([]byte(in), "one://3", "abcdef.0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := clusterToken(t, out); got != "abcdef.0123456789abcdef" {
+		t.Fatalf("cluster.token = %q", got)
+	}
+	bad := "version: v1alpha1\nmachine:\n  type: worker\ncluster: nope\n"
+	if _, err := Patch([]byte(bad), "one://3", "abcdef.0123456789abcdef"); err == nil {
+		t.Fatal("a non-mapping cluster must be refused")
+	}
+}
+
+func TestHasClusterToken(t *testing.T) {
+	for name, tc := range map[string]struct {
+		in   string
+		want bool
+	}{
+		"set":          {"version: v1alpha1\ncluster:\n  token: a.b\n", true},
+		"machine only": {worker, false},
+		"missing":      {"version: v1alpha1\nmachine:\n  type: worker\n", false},
+		"empty":        {"version: v1alpha1\ncluster:\n  token: \"\"\n", false},
+		"null":         {"version: v1alpha1\ncluster:\n  token:\n", false},
+		"no cluster":   {"version: v1alpha1\ncluster:\n", false},
+		"other doc":    {"apiVersion: v1alpha1\nkind: X\n---\nversion: v1alpha1\ncluster:\n  token: a.b\n", true},
+	} {
+		got, err := HasClusterToken([]byte(tc.in))
+		if err != nil || got != tc.want {
+			t.Errorf("%s: got %v, %v want %v", name, got, err, tc.want)
+		}
+	}
+	if _, err := HasClusterToken([]byte("a: [\n")); err == nil {
+		t.Error("invalid yaml must error")
 	}
 }

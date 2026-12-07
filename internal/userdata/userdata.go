@@ -14,8 +14,9 @@ const providerIDKey = "provider-id"
 
 // Patch sets machine.kubelet.extraArgs.provider-id in the v1alpha1 document
 // of a multi-document Talos config and returns the config base64 encoded.
-// Other documents are copied through unchanged.
-func Patch(config []byte, providerID string) (string, error) {
+// A non-empty token also becomes cluster.token; an empty one leaves it
+// alone. Other documents are copied through unchanged.
+func Patch(config []byte, providerID, token string) (string, error) {
 	if providerID == "" {
 		return "", errors.New("userdata: empty provider id")
 	}
@@ -40,6 +41,11 @@ func Patch(config []byte, providerID string) (string, error) {
 		}
 		if err := setProviderID(root.Content[0], providerID); err != nil {
 			return "", err
+		}
+		if token != "" {
+			if err := setClusterToken(root.Content[0], token); err != nil {
+				return "", err
+			}
 		}
 		var buf bytes.Buffer
 		enc := yaml.NewEncoder(&buf)
@@ -155,24 +161,58 @@ func childMap(m *yaml.Node, key string) (*yaml.Node, error) {
 	return c, nil
 }
 
-func setProviderID(top *yaml.Node, id string) error {
+// setScalar sets key to a string value under the mapping reached by path,
+// creating the mappings and the key when absent.
+func setScalar(top *yaml.Node, path []string, key, value string) error {
 	if top.Kind != yaml.MappingNode {
 		return errors.New("userdata: v1alpha1 document is not a mapping")
 	}
 	cur := top
-	for _, k := range []string{"machine", "kubelet", "extraArgs"} {
+	for _, k := range path {
 		next, err := childMap(cur, k)
 		if err != nil {
 			return err
 		}
 		cur = next
 	}
-	val := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: id}
-	if old := mapGet(cur, providerIDKey); old != nil {
+	val := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value}
+	if old := mapGet(cur, key); old != nil {
 		*old = *val
 		return nil
 	}
 	cur.Content = append(cur.Content,
-		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: providerIDKey}, val)
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, val)
 	return nil
+}
+
+func setProviderID(top *yaml.Node, id string) error {
+	return setScalar(top, []string{"machine", "kubelet", "extraArgs"}, providerIDKey, id)
+}
+
+func setClusterToken(top *yaml.Node, token string) error {
+	return setScalar(top, []string{"cluster"}, "token", token)
+}
+
+// HasClusterToken reports whether the v1alpha1 document of config carries a
+// non-empty cluster.token.
+func HasClusterToken(config []byte) (bool, error) {
+	docs, err := splitDocs(config)
+	if err != nil {
+		return false, err
+	}
+	for i, d := range docs {
+		if d.sep {
+			continue
+		}
+		var root yaml.Node
+		if err := yaml.Unmarshal(d.body, &root); err != nil {
+			return false, fmt.Errorf("userdata: parse document %d: %w", i, err)
+		}
+		if !isV1Alpha1(&root) {
+			continue
+		}
+		t := mapGet(mapGet(root.Content[0], "cluster"), "token")
+		return t != nil && t.Kind == yaml.ScalarNode && t.Value != "", nil
+	}
+	return false, nil
 }
