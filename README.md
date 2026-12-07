@@ -242,36 +242,58 @@ it Pending. It never denies anything.
 - the PEM `CERTIFICATE REQUEST` parses and its signature is valid;
 - the subject common name is `spec.username` and the organization is exactly
   `system:nodes`, and `spec.groups` contains `system:nodes`;
-- the usages include `server auth` and are among `digital signature`,
-  `key encipherment` and `server auth`;
+- the usages are `digital signature` and `server auth`, optionally with
+  `key encipherment`, and nothing else (the sets the kubelet-serving signer
+  accepts);
 - there is no email or URI SAN, at least one IP SAN, and at most one DNS SAN,
   which must be the node name (the username without `system:node:`);
 - `spec.expirationSeconds` is unset or at most 367 days;
 - the last successful listing is at most `--refresh-staleness` old;
 - exactly one VM in that listing has the node name (OpenNebula does not
   enforce unique names, and two VMs of one name are never approved), and
-  that VM is `ACTIVE`;
+  that VM is `ACTIVE`, not in a terminating LCM state (EPILOG, SHUTDOWN,
+  CLEANUP and the like) or a `*_FAILURE` one, and not sent `terminate-hard`
+  by this server since that listing (its addresses may be leased again);
 - every IP SAN is an address of one of that VM's NICs (`IP`, `IP6`,
-  `IP6_GLOBAL`, `IP6_ULA`; NIC aliases do not count).
+  `IP6_GLOBAL`, `IP6_ULA`; NIC aliases do not count). An IPv4-mapped IPv6
+  SAN in 16 bytes fails to parse in Go's x509 and leaves the request
+  Pending as `invalid_request`.
 
 So the node name in the username is paired with the VM of that name, and
 the addresses in the certificate with that VM's NICs. A static Node outside
 the pool, or a pool Node asking for another VM's address, gets nothing.
 
 The approver only reads the listing the server already keeps; it never
-calls OpenNebula. A new VM is approvable after the first listing that shows
-it ACTIVE: the periodic sync runs every minute, and every cluster-autoscaler
-`Refresh` lists too. While the listing is stale, the VM is not listed yet
-or not ACTIVE, the request is retried with backoff (1s doubling to 30s)
-until 10 minutes after the CSR was created, then left Pending. Any other
-failed check is final at once. Either way it is logged once at info with
-the reason and counted. The approval condition has the reason
-`OneAutoscalerProviderApprove` and names the VM id. Metrics:
-`one_autoscaler_csr_approved_total`,
-`one_autoscaler_csr_rejected_total{reason}` (`invalid_request`, `subject`,
-`groups`, `usages`, `sans`, `expiration`, `vm_not_unique`, `ip_mismatch`,
-and on giving up `listing_stale`, `vm_not_found`, `vm_not_active`) and
-`one_autoscaler_csr_errors_total`.
+calls OpenNebula. The listing is dated when the OpenNebula list call
+returns. A new VM is approvable after the first listing that shows it
+ACTIVE: the periodic sync runs every minute, and every cluster-autoscaler
+`Refresh` lists too. While the listing is stale, or the VM is not listed
+yet or not approvable by state, the request is retried with backoff (1s
+doubling to 30s) until 10 minutes after the CSR was created, then left
+Pending. Any other failed check is final at once. Either way it is logged
+once at info with the reason and counted.
+
+The 10 minutes bound the retry work, not the request's validity: every
+check runs against the current state. Final rejections and give-ups are
+remembered by this process only, so after a restart a Pending request is
+evaluated afresh and may be approved then, past the window, if it passes
+every check.
+
+The approval write is retried on a conflict or a transient API error
+inside the same window. Forbidden or Invalid (RBAC or an admission policy
+refusing it) is final at once and logged as a warning. The approval
+condition has the reason `OneAutoscalerProviderApprove` and names the VM
+id. Metrics:
+
+- `one_autoscaler_csr_approved_total`;
+- `one_autoscaler_csr_rejected_total{reason}`, requests left Pending:
+  `invalid_request`, `subject`, `groups`, `usages`, `sans`, `expiration`,
+  `vm_not_unique`, `ip_mismatch`, and on giving up after retries
+  `listing_stale`, `vm_not_found`, `vm_not_active`;
+- `one_autoscaler_csr_errors_total`, failed approval writes: each failed
+  call except a conflict, and one more for a request given up after
+  conflicts. A request given up during the write is counted here, not in
+  `csr_rejected_total`.
 
 Outside this feature: that the kubelet holding `system:node:<name>` really
 runs on the VM of that name. That binding is made when the node gets its
