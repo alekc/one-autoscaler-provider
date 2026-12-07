@@ -278,22 +278,25 @@ to requests from the provider's service account and have it require, for a
 CREATE:
 
 - type `bootstrap.kubernetes.io/token`;
-- name equal to `bootstrap-token-` plus the `token-id` value;
-- `token-id` matching `^[a-z0-9]{6}$` and `token-secret` matching
-  `^[a-z0-9]{16}$`;
+- name matching `^bootstrap-token-[a-z0-9]{6}$`, and not the name of a token
+  the cluster itself relies on;
 - no data keys other than `token-id`, `token-secret`, `expiration`,
-  `usage-bootstrap-authentication`, `auth-extra-groups` and `description`;
-- `auth-extra-groups` made only of the groups you allow, all under
-  `system:bootstrappers:`;
-- `usage-bootstrap-authentication` equal to `true`;
-- `expiration` in RFC 3339 and later than `creationTimestamp` but no more
-  than one hour after it (keep `--bootstrap-token-ttl` below an hour with some
-  margin, so clock skew between the provider and the API server cannot trip
-  this);
+  `usage-bootstrap-authentication`, `auth-extra-groups` and `description`,
+  and `token-id`, `token-secret` and `expiration` present;
+- `auth-extra-groups` equal to the group you allow and
+  `usage-bootstrap-authentication` equal to `true`, both compared as their
+  base64 encodings (see below);
 - the label `app.kubernetes.io/managed-by=one-autoscaler-provider`;
 - no finalizers and no ownerReferences.
 
 The policy should deny UPDATE and DELETE of Secrets by that account outright.
+
+Admission CEL sees Secret `data` values as base64 text and has no decoder, so
+such a policy cannot check the expiry, that the name matches `token-id`, or
+the token's format. Expiry is then bounded only by the provider's own TTL (at
+most 55m, which also leaves room for clock skew if a validating webhook caps
+expiry at one hour). Keep the RBAC grant for the time you need it, and check
+for leftover tokens with the label above when you remove it.
 
 Residual risk: a live bootstrap token that belongs to a group bound to
 node-client CSR auto-approval (the usual `system:bootstrappers:nodes` setup)
