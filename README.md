@@ -279,7 +279,8 @@ CREATE:
 
 - type `bootstrap.kubernetes.io/token`;
 - name matching `^bootstrap-token-[a-z0-9]{6}$`, and not the name of a token
-  the cluster itself relies on;
+  the cluster may need to recreate itself (create cannot overwrite one that
+  exists, but could claim the name while it is absent);
 - no data keys other than `token-id`, `token-secret`, `expiration`,
   `usage-bootstrap-authentication`, `auth-extra-groups` and `description`,
   and `token-id`, `token-secret` and `expiration` present;
@@ -293,10 +294,13 @@ The policy should deny UPDATE and DELETE of Secrets by that account outright.
 
 Admission CEL sees Secret `data` values as base64 text and has no decoder, so
 such a policy cannot check the expiry, that the name matches `token-id`, or
-the token's format. Expiry is then bounded only by the provider's own TTL (at
+the token's format. A correctly running provider stays within its own TTL (at
 most 55m, which also leaves room for clock skew if a validating webhook caps
-expiry at one hour). Keep the RBAC grant for the time you need it, and check
-for leftover tokens with the label above when you remove it.
+expiry at one hour), but anyone holding the provider's service account
+credential can create a join token with any expiry, and it outlives revoking
+that account until the Secret is deleted. Only a webhook can bound that. Keep
+the RBAC grant for the time you need it, and check for leftover tokens with
+the label above when you remove it.
 
 Residual risk: a live bootstrap token that belongs to a group bound to
 node-client CSR auto-approval (the usual `system:bootstrappers:nodes` setup)

@@ -48,6 +48,7 @@ clusterAutoscaler:
 
 bootstrapToken:
   ttl: 20m
+  groups: system:bootstrappers:nodes
 
 deploymentAnnotations:
   example.com/owner: platform
