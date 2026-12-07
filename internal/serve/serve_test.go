@@ -18,7 +18,9 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
 
 	"github.com/alekc/one-autoscaler-provider/internal/one"
 	"github.com/alekc/one-autoscaler-provider/internal/provider"
@@ -159,31 +161,39 @@ func nodeGroups(t *testing.T, addr string, tc *tls.Config) error {
 }
 
 func TestMTLS(t *testing.T) {
-	ca := newCA(t, "good ca")
+	serverCA := newCA(t, "server ca")
+	clientCA := newCA(t, "client ca")
 	other := newCA(t, "other ca")
-	addr, pool := startMTLS(t, ca, ca)
+	addr, pool := startMTLS(t, serverCA, clientCA)
 	base := func() *tls.Config {
 		return &tls.Config{RootCAs: pool, ServerName: "localhost", MinVersion: tls.VersionTLS12}
 	}
+	// present always sends the pair, even when the server did not list its CA.
+	present := func(c, k []byte) *tls.Config {
+		tc := base()
+		pair := clientPair(t, c, k)[0]
+		tc.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			return &pair, nil
+		}
+		return tc
+	}
+	refused := func(t *testing.T, err error) {
+		t.Helper()
+		if got := status.Code(err); got != codes.Unavailable {
+			t.Fatalf("code %v (%v), want Unavailable", got, err)
+		}
+	}
 
 	t.Run("no client certificate is refused", func(t *testing.T) {
-		if err := nodeGroups(t, addr, base()); err == nil {
-			t.Fatal("RPC without a client certificate succeeded")
-		}
+		refused(t, nodeGroups(t, addr, base()))
 	})
 	t.Run("client certificate from another CA is refused", func(t *testing.T) {
 		c, k := other.issue(t, "intruder", x509.ExtKeyUsageClientAuth)
-		tc := base()
-		tc.Certificates = clientPair(t, c, k)
-		if err := nodeGroups(t, addr, tc); err == nil {
-			t.Fatal("RPC with a foreign client certificate succeeded")
-		}
+		refused(t, nodeGroups(t, addr, present(c, k)))
 	})
 	t.Run("client certificate from the trusted CA is accepted", func(t *testing.T) {
-		c, k := ca.issue(t, "autoscaler", x509.ExtKeyUsageClientAuth)
-		tc := base()
-		tc.Certificates = clientPair(t, c, k)
-		if err := nodeGroups(t, addr, tc); err != nil {
+		c, k := clientCA.issue(t, "autoscaler", x509.ExtKeyUsageClientAuth)
+		if err := nodeGroups(t, addr, present(c, k)); err != nil {
 			t.Fatalf("RPC with a good client certificate: %v", err)
 		}
 	})

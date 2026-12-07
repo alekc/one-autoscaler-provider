@@ -45,25 +45,35 @@ func TestDeleteNodesLogsEachTerminateSent(t *testing.T) {
 	e := newEnv(t)
 	h := &captureHandler{}
 	e.s.log = slog.New(h)
-	name := testPrefix + "aaa111"
-	member := e.f.Add(testUID, name, one.StateActive, one.LCMRunning)
-	dying := e.f.Add(testUID, testPrefix+"bbb222", one.StateActive, one.LCMEpilog)
+	nameA, nameB := testPrefix+"aaa111", testPrefix+"bbb222"
+	a := e.f.Add(testUID, nameA, one.StateActive, one.LCMRunning)
+	b := e.f.Add(testUID, nameB, one.StateActive, one.LCMRunning)
+	dying := e.f.Add(testUID, testPrefix+"ccc333", one.StateActive, one.LCMEpilog)
 	e.refresh()
 
-	err := e.deleteNodes(node(instanceID(member), ""), node(instanceID(dying), ""),
-		node(instanceID(31337), ""), node(placeholderPrefix+"7", ""))
+	err := e.deleteNodes(node(instanceID(a), ""), node(instanceID(b), ""),
+		node(instanceID(dying), ""), node(instanceID(31337), ""),
+		node(placeholderPrefix+"7", ""))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A repeat finds the VM already marked: no second line.
-	if err := e.deleteNodes(node(instanceID(member), "")); err != nil {
+	// A repeat finds the VMs already marked: no more lines.
+	if err := e.deleteNodes(node(instanceID(a), ""), node(instanceID(b), "")); err != nil {
 		t.Fatal(err)
 	}
 	got := h.find("vm terminate sent")
-	if len(got) != 1 {
-		t.Fatalf("want one terminate line, got %d: %v", len(got), got)
+	if len(got) != 2 {
+		t.Fatalf("want two terminate lines, got %d: %v", len(got), got)
 	}
-	if got[0]["id"] != int64(member) || got[0]["name"] != name {
-		t.Fatalf("line carries %v, want id=%d name=%s", got[0], member, name)
+	want := map[int64]string{int64(a): nameA, int64(b): nameB}
+	for _, l := range got {
+		id, _ := l["id"].(int64)
+		if name, ok := want[id]; !ok || l["name"] != name {
+			t.Fatalf("unexpected line %v, want one of %v", l, want)
+		}
+		delete(want, id)
+	}
+	if len(want) != 0 {
+		t.Fatalf("no line for %v", want)
 	}
 }
