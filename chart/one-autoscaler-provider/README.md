@@ -5,13 +5,14 @@ Deployment (a single replica, `Recreate`), a ServiceAccount, a Service with the
 gRPC (`8086`) and metrics (`8080`) ports, and optionally a CiliumNetworkPolicy
 and the cloud-config Secret cluster-autoscaler reads. It ships no RBAC: Node
 GC needs a ClusterRole with `nodes` `get`, `list`, `delete` bound to the
-ServiceAccount, which you create yourself (see the project README).
+ServiceAccount, and CSR approval the ClusterRole below, which you create
+yourself (see the project README).
 
 ## Install
 
 ```sh
 helm install one-autoscaler-provider \
-  oci://ghcr.io/alekc/charts/one-autoscaler-provider --version 0.1.0 \
+  oci://ghcr.io/alekc/charts/one-autoscaler-provider --version 0.3.0 \
   -n one-autoscaler -f my-values.yaml
 ```
 
@@ -27,11 +28,11 @@ value at `helm template` / `install` time.
 | `image.digest` | `""` | `sha256:...`; used instead of the tag when set |
 | `existingSecrets.one` | required | Secret with keys `endpoint` (XML-RPC URL, passed as `ONE_AUTOSCALER_XMLRPC_ENDPOINT`) and `auth` (`user:password`, mounted as the `--auth-file`) |
 | `existingSecrets.worker` | required | Secret with key `worker.yaml`, mounted as the `--worker-config-file` |
-| `args` | required keys below | provider flags without dashes, rendered as `--key=value`; `node-gc` and `release` are booleans |
+| `args` | required keys below | provider flags without dashes, rendered as `--key=value`; `node-gc`, `csr-approve` and `release` are booleans |
 | `allowUnauthenticatedGRPC` | `false` | allow plain gRPC with no NetworkPolicy (see below) |
 | `ports.grpc`, `ports.metrics` | `8086`, `8080` | container and Service ports |
 | `service.type` | `ClusterIP` | the only type the schema accepts |
-| `serviceAccount.create`, `.name`, `.annotations` | `true`, fullname, `{}` | the ServiceAccount; its token is mounted only when `args.node-gc` is true or `bootstrapToken.ttl` is set |
+| `serviceAccount.create`, `.name`, `.annotations` | `true`, fullname, `{}` | the ServiceAccount; its token is mounted only when `args.node-gc` or `args.csr-approve` is true or `bootstrapToken.ttl` is set |
 | `bootstrapToken.ttl` | `""` | lifetime (whole minutes, `1m` to `55m`, so clock skew stays under a one-hour admission cap) of a per-VM bootstrap token; empty leaves the feature off and the flag unset (see below) |
 | `bootstrapToken.groups` | `""` | `auth-extra-groups` of those tokens, comma separated; empty keeps the provider default `system:bootstrappers:nodes` |
 | `deploymentAnnotations` | `{}` | annotations of the Deployment (`podAnnotations` is for the pods) |
@@ -60,8 +61,9 @@ cloud-config must then carry the client `cert`, `key` and `cacert`, so create
 that Secret yourself. `chart/ci-values-mtls.yaml` shows the mTLS values.
 
 Endpoint selectors without a `k8s:io.kubernetes.pod.namespace` label match
-pods in the release namespace only. With `args.node-gc` true or `bootstrapToken.ttl` set the policy also
-allows egress to the `kube-apiserver` entity. The default DNS selectors cover
+pods in the release namespace only. With `args.node-gc` or `args.csr-approve`
+true or `bootstrapToken.ttl` set the policy also allows egress to the
+`kube-apiserver` entity. The default DNS selectors cover
 CoreDNS and a pod-networked NodeLocal DNSCache (Cilium LocalRedirectPolicy).
 
 With `bootstrapToken.ttl` set the provider creates one bootstrap token Secret
@@ -77,6 +79,35 @@ a node client certificate for any node name, so keep the TTL short. The
 policy also allows egress to the `kube-apiserver` entity in that case. Set the
 flags through `bootstrapToken`, not `args`: the schema refuses
 `bootstrap-token-ttl` and `bootstrap-token-groups` there.
+
+With `args.csr-approve: true` the provider approves the kubelet serving
+certificate requests of pool Nodes (see "Kubelet serving CSRs" in the root
+README). Bind this ClusterRole to the provider's ServiceAccount:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: one-autoscaler-provider-csr-approve
+rules:
+  - apiGroups: [certificates.k8s.io]
+    resources: [certificatesigningrequests]
+    verbs: [get, list, watch]
+  - apiGroups: [certificates.k8s.io]
+    resources: [certificatesigningrequests/approval]
+    verbs: [update]
+  - apiGroups: [certificates.k8s.io]
+    resources: [signers]
+    resourceNames: [kubernetes.io/kubelet-serving]
+    verbs: [approve]
+```
+
+A cluster-wide approver for the same signer must not approve pool usernames
+(`system:node:<name-prefix>*`), or it approves what this one leaves Pending.
+A ValidatingAdmissionPolicy on `certificatesigningrequests/approval` that
+lets only the provider's ServiceAccount approve those usernames, and the
+provider nothing else, enforces the split. `chart/ci-values-csr.yaml` shows
+the values.
 
 The Secret volumes use `defaultMode: 288`, which is `0440` in decimal.
 

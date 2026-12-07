@@ -8,6 +8,15 @@ cloud-config file holding that address{{ if .Values.clusterAutoscaler.cloudConfi
 Node GC is on: bind a ClusterRole with nodes get, list, delete to the
 ServiceAccount {{ .Release.Namespace }}/{{ include "oap.serviceAccountName" . }}. This chart ships no RBAC.
 {{- end }}
+{{- if eq (include "oap.csrApprove" .) "true" }}
+
+CSR approval is on: bind a ClusterRole with certificatesigningrequests get, list, watch,
+certificatesigningrequests/approval update, and signers approve on resourceNames
+kubernetes.io/kubelet-serving to the ServiceAccount {{ .Release.Namespace }}/{{ include "oap.serviceAccountName" . }}.
+This chart ships no RBAC. Keep any cluster-wide approver for that signer off the pool
+usernames (system:node:{{ index .Values.args "name-prefix" }}*), for example with a
+ValidatingAdmissionPolicy on certificatesigningrequests/approval (see the chart README).
+{{- end }}
 {{- if .Values.bootstrapToken.ttl }}
 
 Per-VM bootstrap tokens are on (ttl {{ .Values.bootstrapToken.ttl }}): bind a Role in kube-system granting

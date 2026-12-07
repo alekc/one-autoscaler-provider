@@ -49,9 +49,14 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if index .Values.args "node-gc" }}true{{ else }}false{{ end }}
 {{- end }}
 
-{{/* "true" when the provider talks to the Kubernetes API: Node GC or tokens. */}}
+{{/* "true" when the provider approves CSRs (args.csr-approve, a boolean). */}}
+{{- define "oap.csrApprove" -}}
+{{- if index .Values.args "csr-approve" }}true{{ else }}false{{ end }}
+{{- end }}
+
+{{/* "true" when the provider talks to the Kubernetes API: GC, tokens, CSRs. */}}
 {{- define "oap.kubeAPI" -}}
-{{- if or (eq (include "oap.nodeGC" .) "true") .Values.bootstrapToken.ttl }}true{{ else }}false{{ end }}
+{{- if or (eq (include "oap.nodeGC" .) "true") .Values.bootstrapToken.ttl (eq (include "oap.csrApprove" .) "true") }}true{{ else }}false{{ end }}
 {{- end }}
 
 {{/* "true" when any tls-* arg is set, so the gRPC port needs mTLS. */}}
