@@ -87,6 +87,23 @@ func TestPoolVMsByNameMarksTerminated(t *testing.T) {
 	}
 }
 
+// The terminate mark outlives deletingBound while the snapshot is still fresh.
+func TestPoolVMsByNameTerminatedPastDeletingBound(t *testing.T) {
+	e := newEnv(t)
+	e.s.cfg.StaleBound = deletingBound + 5*time.Minute
+	name := testPrefix + "abc123"
+	a := e.f.Add(testUID, name, one.StateActive, one.LCMRunning)
+	e.refresh()
+	if err := e.deleteNodes(node(instanceID(a), name)); err != nil {
+		t.Fatal(err)
+	}
+	e.now = e.now.Add(deletingBound + time.Minute)
+	vms, fresh := e.s.PoolVMsByName(name)
+	if !fresh || len(vms) != 1 || vms[0].State != one.StateDone {
+		t.Fatalf("past deletingBound: %+v fresh %v", vms, fresh)
+	}
+}
+
 // The snapshot is dated when ListMine returns: a slow lease lookup after it
 // must not make the listing look newer than it is.
 func TestListingDatedBeforeLeaseLookup(t *testing.T) {

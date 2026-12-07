@@ -23,8 +23,9 @@ func (s *Server) PoolVMsByName(name string) (vms []one.VM, fresh bool) {
 			continue
 		}
 		v.IPs = slices.Clone(v.IPs)
-		// Its addresses may be leased again before the next listing.
-		if s.deletingLocked(v.ID, now) {
+		// Its addresses may be leased again before the next listing. Any age
+		// counts: a refresh prunes the mark, deletingBound may be < StaleBound.
+		if _, gone := s.deleting[v.ID]; gone {
 			v.State, v.LCMState = one.StateDone, 0
 		}
 		vms = append(vms, v)
