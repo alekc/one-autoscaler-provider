@@ -285,10 +285,6 @@ func TestHandle(t *testing.T) {
 		{name: "ipv4-mapped ip SAN of another pool VM", mut: func(s *spec) {
 			s.ips = []string{"::ffff:" + otherIP}
 		}, reason: ReasonIPMismatch},
-		// In 16 bytes, x509.ParseCertificateRequest refuses the request.
-		{name: "16-byte ipv4-mapped ip SAN of the VM", mut: func(s *spec) {
-			s.ips, s.raw16 = []string{"::ffff:192.0.2.10"}, true
-		}, reason: ReasonInvalidRequest},
 		{name: "16-byte ipv6 ip SAN of the VM", mut: func(s *spec) {
 			s.ips, s.raw16 = []string{"2001:db8::10"}, true
 		}, ok: true},
@@ -414,6 +410,28 @@ func TestGiveUpAfterWindow(t *testing.T) {
 	e.now = created.Add(time.Minute)
 	if e.a.handle(context.Background(), csr); len(e.writes()) != 1 {
 		t.Fatal("request not approved after its done mark was dropped")
+	}
+}
+
+// Whether x509 parses a 16-byte IPv4-mapped SAN depends on the Go release.
+// Either way, only the VM's own address may be approved.
+func TestSixteenByteMappedSAN(t *testing.T) {
+	for _, c := range []struct {
+		ip     string
+		mayApp bool
+	}{{"::ffff:192.0.2.10", true}, {"::ffff:" + otherIP, false}} {
+		s := valid()
+		s.ips, s.raw16 = []string{c.ip}, true
+		e := newEnv(t, s.csr(t))
+		e.a.handle(context.Background(), s.csr(t))
+		approved := len(e.writes()) == 1
+		parseFail := e.rejected(ReasonInvalidRequest) == 1
+		if approved && !c.mayApp {
+			t.Fatalf("%s: approved another VM's address", c.ip)
+		}
+		if !approved && !parseFail && c.mayApp {
+			t.Fatalf("%s: neither approved nor a parse failure", c.ip)
+		}
 	}
 }
 

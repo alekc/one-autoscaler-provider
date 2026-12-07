@@ -256,7 +256,8 @@ it Pending. It never denies anything.
   by this server since that listing (its addresses may be leased again);
 - every IP SAN is an address of one of that VM's NICs (`IP`, `IP6`,
   `IP6_GLOBAL`, `IP6_ULA`; NIC aliases do not count). An IPv4-mapped IPv6
-  SAN in 16 bytes fails to parse in Go's x509 and leaves the request
+  SAN is compared as its IPv4 address; newer Go releases refuse one written
+  in 16 bytes at parse time, which leaves the request
   Pending as `invalid_request`.
 
 So the node name in the username is paired with the VM of that name, and
