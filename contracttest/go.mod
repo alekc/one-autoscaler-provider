@@ -1,8 +1,6 @@
 module github.com/alekc/one-autoscaler-provider/contracttest
 
-go 1.26.0
-
-toolchain go1.26.11
+go 1.26.11
 
 require (
 	k8s.io/api v0.36.6
