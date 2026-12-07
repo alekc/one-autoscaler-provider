@@ -34,8 +34,17 @@ func main() {
 	flag.BoolVar(&opts.failAllocate, "fail-allocate", false, "make the first Allocate fail")
 	flag.BoolVar(&opts.seedUnknown, "seed-unknown", false,
 		"seed a long-running member in the UNKNOWN LCM state")
+	control := flag.Bool("control", false,
+		"read start, stop, hold, age and count commands from stdin (restart scenarios)")
+	maxSize := flag.Int("max-size", 5, "node group max size")
 	flag.Parse()
-	if err := run(*listen, opts); err != nil {
+	var err error
+	if *control {
+		err = runControl(*maxSize, os.Stdin, os.Stdout)
+	} else {
+		err = run(*listen, opts)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "fake-one-server:", err)
 		os.Exit(1)
 	}
@@ -45,6 +54,19 @@ func main() {
 type options struct {
 	failAllocate bool
 	seedUnknown  bool
+}
+
+func providerConfig(maxSize int) provider.Config {
+	return provider.Config{
+		GroupID: "pool-a", PoolLabel: "example.com/pool", Pool: "pool-a",
+		Min: 0, Max: maxSize, Prefix: prefix,
+		CPU: 4, MemoryMB: 16384, DiskImage: 1, DiskSizeMB: 51200, SystemDS: 2, VNet: 3,
+		WorkerConfig: []byte(workerConfig),
+		NodeCPU:      "4", NodeMemory: "16Gi", NodePods: 110,
+		PlacementTimeout: 5 * time.Minute, ProvisionErrorWindow: 15 * time.Minute,
+		StaleBound: 2 * time.Minute, CallTimeout: 5 * time.Second,
+		RefreshRPCTimeout: 3 * time.Second,
+	}
 }
 
 func run(addr string, opts options) error {
@@ -63,17 +85,7 @@ func run(addr string, opts options) error {
 	if opts.failAllocate {
 		f.FailNext("allocate", errors.New("fake: quota exceeded"))
 	}
-	cfg := provider.Config{
-		GroupID: "pool-a", PoolLabel: "example.com/pool", Pool: "pool-a",
-		Min: 0, Max: 5, Prefix: prefix,
-		CPU: 4, MemoryMB: 16384, DiskImage: 1, DiskSizeMB: 51200, SystemDS: 2, VNet: 3,
-		WorkerConfig: []byte(workerConfig),
-		NodeCPU:      "4", NodeMemory: "16Gi", NodePods: 110,
-		PlacementTimeout: 5 * time.Minute, ProvisionErrorWindow: 15 * time.Minute,
-		StaleBound: 2 * time.Minute, CallTimeout: 5 * time.Second,
-		RefreshRPCTimeout: 3 * time.Second,
-	}
-	srv, err := provider.New(cfg, f, uid, slog.New(slog.DiscardHandler), nil)
+	srv, err := provider.New(providerConfig(5), f, uid, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		return err
 	}

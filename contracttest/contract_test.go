@@ -34,17 +34,23 @@ type ready struct {
 	Seed map[string]int `json:"seed"`
 }
 
-// startServer builds and starts cmd/fake-one-server with the given flags and
-// returns its address.
-func startServer(t *testing.T, args ...string) ready {
+// buildFake builds cmd/fake-one-server into a temporary directory.
+func buildFake(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "fake-one-server")
+	bin := filepath.Join(t.TempDir(), "fake-one-server")
 	build := exec.Command("go", "build", "-o", bin, "./cmd/fake-one-server")
 	build.Dir = ".."
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build fake server: %v\n%s", err, out)
 	}
+	return bin
+}
+
+// startServer builds and starts cmd/fake-one-server with the given flags and
+// returns its address.
+func startServer(t *testing.T, args ...string) ready {
+	t.Helper()
+	bin := buildFake(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, bin, args...)
 	stdout, err := cmd.StdoutPipe()
