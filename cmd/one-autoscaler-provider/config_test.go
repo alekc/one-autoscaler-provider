@@ -187,7 +187,7 @@ func TestParseSettingsBootstrapDefaults(t *testing.T) {
 
 func TestParseSettingsBootstrapTTL(t *testing.T) {
 	for ttl, ok := range map[string]bool{
-		"0": true, "59s": false, "1m": true, "20m": true, "1h": true,
+		"0": true, "59s": false, "1m": true, "20m": true, "55m": true, "56m": false, "1h": false,
 		"61m": false, "2h": false, "-5m": false,
 	} {
 		_, err := parseSettings(append(fullArgs(), "--bootstrap-token-ttl="+ttl), noEnv, readOK)
@@ -241,5 +241,17 @@ func TestParseSettingsNeedsClusterTokenWithoutMinting(t *testing.T) {
 	}
 	if _, err := parseSettings(fullArgs(), noEnv, empty); err == nil {
 		t.Fatal("an empty cluster.token must be refused")
+	}
+}
+
+func TestParseSettingsTokenNeedsPatchableConfig(t *testing.T) {
+	for _, bad := range []string{"cluster: x\n", "cluster: []\n"} {
+		read := func(string) ([]byte, error) {
+			return []byte("version: v1alpha1\nmachine:\n  type: worker\n" + bad), nil
+		}
+		args := append(fullArgs(), "--bootstrap-token-ttl=20m")
+		if _, err := parseSettings(args, noEnv, read); err == nil {
+			t.Errorf("%q with minting on must be refused", bad)
+		}
 	}
 }

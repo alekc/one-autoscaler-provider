@@ -150,6 +150,11 @@ func (c *Config) Validate() error {
 	} else if _, err := userdata.Patch(c.WorkerConfig, "one://1", ""); err != nil {
 		bad("worker config: %v", err)
 	}
+	if c.Tokens != nil && len(c.WorkerConfig) > 0 {
+		if _, err := userdata.Patch(c.WorkerConfig, "one://1", "abcdef.0123456789abcdef"); err != nil {
+			bad("worker config cannot take a token: %v", err)
+		}
+	}
 	if c.NodeCPU == "" || c.NodeMemory == "" || c.NodePods <= 0 {
 		bad("template node cpu, memory and pods are required")
 	}

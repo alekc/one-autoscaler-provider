@@ -142,3 +142,16 @@ func TestNoMinterLeavesClusterTokenAlone(t *testing.T) {
 		t.Fatalf("minted counter = %v", got)
 	}
 }
+
+func TestValidateTokensNeedsPatchableConfig(t *testing.T) {
+	cfg := testConfig()
+	cfg.Tokens = &failMinter{}
+	cfg.WorkerConfig = []byte(workerCfg + "cluster: x\n")
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("a non-mapping cluster must be refused when minting")
+	}
+	cfg.Tokens = nil
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("without minting the config is not patched with a token: %v", err)
+	}
+}

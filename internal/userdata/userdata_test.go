@@ -260,6 +260,11 @@ func TestHasClusterToken(t *testing.T) {
 		"missing":      {"version: v1alpha1\nmachine:\n  type: worker\n", false},
 		"empty":        {"version: v1alpha1\ncluster:\n  token: \"\"\n", false},
 		"null":         {"version: v1alpha1\ncluster:\n  token:\n", false},
+		"tilde":        {"version: v1alpha1\ncluster:\n  token: ~\n", false},
+		"Null":         {"version: v1alpha1\ncluster:\n  token: Null\n", false},
+		"NULL":         {"version: v1alpha1\ncluster:\n  token: NULL\n", false},
+		"null word":    {"version: v1alpha1\ncluster:\n  token: null\n", false},
+		"blank":        {"version: v1alpha1\ncluster:\n  token: \"  \"\n", false},
 		"no cluster":   {"version: v1alpha1\ncluster:\n", false},
 		"other doc":    {"apiVersion: v1alpha1\nkind: X\n---\nversion: v1alpha1\ncluster:\n  token: a.b\n", true},
 	} {

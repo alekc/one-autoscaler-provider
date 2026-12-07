@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -212,7 +213,8 @@ func HasClusterToken(config []byte) (bool, error) {
 			continue
 		}
 		t := mapGet(mapGet(root.Content[0], "cluster"), "token")
-		return t != nil && t.Kind == yaml.ScalarNode && t.Value != "", nil
+		return t != nil && t.Kind == yaml.ScalarNode && t.Tag != "!!null" &&
+			strings.TrimSpace(t.Value) != "", nil
 	}
 	return false, nil
 }

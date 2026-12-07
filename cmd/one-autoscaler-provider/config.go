@@ -18,7 +18,9 @@ import (
 
 const (
 	minTokenTTL = time.Minute
-	maxTokenTTL = time.Hour
+	// maxTokenTTL leaves room for clock skew under an admission policy that
+	// caps expiry at one hour after creation.
+	maxTokenTTL = 55 * time.Minute
 )
 
 var groupRe = regexp.MustCompile(`^system:bootstrappers:[a-z0-9:-]{0,255}[a-z0-9]$`)
@@ -157,7 +159,7 @@ func parseSettings(args []string, env func(string) string, readFile func(string)
 	gcNotReady := f.dur("node-gc-notready", 10*time.Minute,
 		"how long a pool Node must be NotReady before the Node GC may delete it")
 	tokenTTL := f.dur("bootstrap-token-ttl", 0,
-		"lifetime of a per-VM bootstrap token, 1m to 1h; 0 disables minting")
+		"lifetime of a per-VM bootstrap token, 1m to 55m; 0 disables minting")
 	tokenGroups := f.str("bootstrap-token-groups", "system:bootstrappers:nodes",
 		"auth-extra-groups of each bootstrap token, comma separated")
 	if err := f.fs.Parse(args); err != nil {
@@ -235,6 +237,11 @@ func validateBootstrap(s *settings, groups string, workerCfg []byte) []error {
 			continue
 		}
 		s.BootstrapGroups = append(s.BootstrapGroups, g)
+	}
+	if ttl > 0 && len(workerCfg) > 0 {
+		if _, err := userdata.Patch(workerCfg, "one://1", "abcdef.0123456789abcdef"); err != nil {
+			errs = append(errs, fmt.Errorf("worker config cannot take a token: %w", err))
+		}
 	}
 	if ttl == 0 && len(workerCfg) > 0 {
 		// A parse error is reported by the group config check already.
