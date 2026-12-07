@@ -58,6 +58,33 @@ func TestParseSettingsNodeGC(t *testing.T) {
 	}
 }
 
+func TestParseSettingsCSRApprove(t *testing.T) {
+	s, err := parseSettings(fullArgs(), noEnv, readOK)
+	if err != nil || s.CSRApprove {
+		t.Fatalf("csr approve must be off by default: %v %+v", err, s)
+	}
+	s, err = parseSettings(append(fullArgs(), "--csr-approve"), noEnv, readOK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := s.CSRApproveConfig
+	if !s.CSRApprove || c.Prefix != "pool-a-" || c.CallTimeout != 30*time.Second {
+		t.Fatalf("csr approve settings: %+v", s)
+	}
+	env := func(k string) string {
+		return map[string]string{"ONE_AUTOSCALER_CSR_APPROVE": "true"}[k]
+	}
+	if s, err = parseSettings(fullArgs(), env, readOK); err != nil || !s.CSRApprove {
+		t.Fatalf("env ONE_AUTOSCALER_CSR_APPROVE=true: %v %+v", err, s)
+	}
+	bad := func(k string) string {
+		return map[string]string{"ONE_AUTOSCALER_CSR_APPROVE": "sometimes"}[k]
+	}
+	if _, err := parseSettings(fullArgs(), bad, readOK); err == nil {
+		t.Fatal("bad bool in env: want error")
+	}
+}
+
 func TestParseSettingsRelease(t *testing.T) {
 	s, err := parseSettings(append(fullArgs(), "--release=false"), noEnv, readOK)
 	if err != nil {

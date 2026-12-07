@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alekc/one-autoscaler-provider/internal/csrapprove"
 	"github.com/alekc/one-autoscaler-provider/internal/nodegc"
 	"github.com/alekc/one-autoscaler-provider/internal/provider"
 	"github.com/alekc/one-autoscaler-provider/internal/serve"
@@ -35,6 +36,9 @@ type settings struct {
 	Group         provider.Config
 	NodeGC        bool
 	NodeGCConfig  nodegc.Config
+	// CSRApprove approves the kubelet serving CSRs of pool Nodes.
+	CSRApprove       bool
+	CSRApproveConfig csrapprove.Config
 	// BootstrapTTL is the lifetime of a per-VM bootstrap token; 0 disables
 	// minting.
 	BootstrapTTL    time.Duration
@@ -158,6 +162,9 @@ func parseSettings(args []string, env func(string) string, readFile func(string)
 		"delete pool Nodes whose VM is gone (needs in-cluster nodes get/list/delete)")
 	gcNotReady := f.dur("node-gc-notready", 10*time.Minute,
 		"how long a pool Node must be NotReady before the Node GC may delete it")
+	csrApprove := f.boolean("csr-approve", false,
+		"approve kubelet serving CSRs of pool Nodes whose IP SANs are the VM's NIC IPs "+
+			"(needs in-cluster CSR get/list/watch and approval)")
 	tokenTTL := f.dur("bootstrap-token-ttl", 0,
 		"lifetime of a per-VM bootstrap token, 1m to 55m; 0 disables minting")
 	tokenGroups := f.str("bootstrap-token-groups", "system:bootstrappers:nodes",
@@ -210,6 +217,13 @@ func parseSettings(args []string, env func(string) string, readFile func(string)
 	}
 	if s.NodeGC {
 		if err := s.NodeGCConfig.Validate(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	s.CSRApprove = *csrApprove
+	s.CSRApproveConfig = csrapprove.Config{Prefix: *prefix, CallTimeout: *callTimeout}
+	if s.CSRApprove {
+		if err := s.CSRApproveConfig.Validate(); err != nil {
 			errs = append(errs, err)
 		}
 	}
