@@ -24,6 +24,7 @@ type replica struct {
 	gs     *grpc.Server
 	cancel context.CancelFunc
 	done   chan struct{}
+	worker chan struct{}
 }
 
 // runControl runs several provider servers over one fake OpenNebula, driven
@@ -57,6 +58,10 @@ func runControl(maxSize int, in io.Reader, out io.Writer) error {
 				r.stop()
 				delete(replicas, f1[1])
 				reply("OK")
+				continue
+			}
+			if _, dup := replicas[f1[1]]; dup {
+				reply("ERR replica %q already started", f1[1])
 				continue
 			}
 			r, addr, err := startReplica(f, maxSize)
@@ -119,9 +124,10 @@ func startReplica(f *one.Fake, maxSize int) (*replica, string, error) {
 		cancel()
 		return nil, "", err
 	}
-	r := &replica{gs: grpc.NewServer(), cancel: cancel, done: make(chan struct{})}
+	r := &replica{gs: grpc.NewServer(), cancel: cancel, done: make(chan struct{}),
+		worker: make(chan struct{})}
 	pb.RegisterCloudProviderServer(r.gs, srv)
-	go srv.Run(ctx)
+	go func() { srv.Run(ctx); close(r.worker) }()
 	go func() { _ = r.gs.Serve(lis); close(r.done) }()
 	return r, lis.Addr().String(), nil
 }
@@ -131,4 +137,5 @@ func (r *replica) stop() {
 	r.cancel()
 	r.gs.Stop()
 	<-r.done
+	<-r.worker
 }
