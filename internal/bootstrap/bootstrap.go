@@ -22,7 +22,7 @@ const (
 	// Namespace holds every bootstrap token Secret.
 	Namespace = "kube-system"
 	// SecretType is the type of a bootstrap token Secret.
-	SecretType = "bootstrap.kubernetes.io/token"
+	SecretType = "bootstrap.kubernetes.io/token" // #nosec G101 -- a type name
 
 	// ManagedByValue is the value of the app.kubernetes.io/managed-by label.
 	ManagedByValue = "one-autoscaler-provider"

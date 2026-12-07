@@ -109,7 +109,7 @@ func clashing(n int) *fake.Clientset {
 	cs := fake.NewSimpleClientset()
 	left := n
 	cs.PrependReactor("create", "secrets",
-		func(a clienttesting.Action) (bool, runtime.Object, error) {
+		func(clienttesting.Action) (bool, runtime.Object, error) {
 			if left == 0 {
 				return false, nil, nil
 			}
