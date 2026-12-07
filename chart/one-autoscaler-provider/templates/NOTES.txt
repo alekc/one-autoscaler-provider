@@ -8,3 +8,9 @@ cloud-config file holding that address{{ if .Values.clusterAutoscaler.cloudConfi
 Node GC is on: bind a ClusterRole with nodes get, list, delete to the
 ServiceAccount {{ .Release.Namespace }}/{{ include "oap.serviceAccountName" . }}. This chart ships no RBAC.
 {{- end }}
+{{- if .Values.bootstrapToken.ttl }}
+
+Per-VM bootstrap tokens are on (ttl {{ .Values.bootstrapToken.ttl }}): bind a Role in kube-system granting
+create on secrets to the ServiceAccount {{ .Release.Namespace }}/{{ include "oap.serviceAccountName" . }}. This chart ships no RBAC.
+A ValidatingAdmissionPolicy that fences those Secrets is strongly recommended (see the chart README).
+{{- end }}

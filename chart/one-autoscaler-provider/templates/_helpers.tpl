@@ -49,6 +49,11 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if index .Values.args "node-gc" }}true{{ else }}false{{ end }}
 {{- end }}
 
+{{/* "true" when the provider talks to the Kubernetes API: Node GC or tokens. */}}
+{{- define "oap.kubeAPI" -}}
+{{- if or (eq (include "oap.nodeGC" .) "true") .Values.bootstrapToken.ttl }}true{{ else }}false{{ end }}
+{{- end }}
+
 {{/* "true" when any tls-* arg is set, so the gRPC port needs mTLS. */}}
 {{- define "oap.tls" -}}
 {{- $a := .Values.args }}

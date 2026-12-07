@@ -60,7 +60,7 @@ spec:
         - ports:
             {{- include "oap.dnsPorts" $ | trim | nindent 12 }}
     {{- end }}
-    {{- if eq (include "oap.nodeGC" $) "true" }}
+    {{- if eq (include "oap.kubeAPI" $) "true" }}
     - toEntities:
         - kube-apiserver
     {{- end }}

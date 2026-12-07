@@ -31,7 +31,10 @@ value at `helm template` / `install` time.
 | `allowUnauthenticatedGRPC` | `false` | allow plain gRPC with no NetworkPolicy (see below) |
 | `ports.grpc`, `ports.metrics` | `8086`, `8080` | container and Service ports |
 | `service.type` | `ClusterIP` | the only type the schema accepts |
-| `serviceAccount.create`, `.name`, `.annotations` | `true`, fullname, `{}` | the ServiceAccount; its token is mounted only when `args.node-gc` is true |
+| `serviceAccount.create`, `.name`, `.annotations` | `true`, fullname, `{}` | the ServiceAccount; its token is mounted only when `args.node-gc` is true or `bootstrapToken.ttl` is set |
+| `bootstrapToken.ttl` | `""` | lifetime (`1m` to `1h`) of a per-VM bootstrap token; empty leaves the feature off and the flag unset (see below) |
+| `bootstrapToken.groups` | `""` | `auth-extra-groups` of those tokens, comma separated; empty keeps the provider default `system:bootstrappers:nodes` |
+| `deploymentAnnotations` | `{}` | annotations of the Deployment (`podAnnotations` is for the pods) |
 | `resources` | small requests, 256Mi limit | container resources |
 | `nodeSelector`, `tolerations`, `affinity`, `priorityClassName` | empty | scheduling |
 | `podSecurityContext`, `securityContext` | restricted PSS | security contexts |
@@ -57,9 +60,23 @@ cloud-config must then carry the client `cert`, `key` and `cacert`, so create
 that Secret yourself. `chart/ci-values-mtls.yaml` shows the mTLS values.
 
 Endpoint selectors without a `k8s:io.kubernetes.pod.namespace` label match
-pods in the release namespace only. With `args.node-gc` true the policy also
+pods in the release namespace only. With `args.node-gc` true or `bootstrapToken.ttl` set the policy also
 allows egress to the `kube-apiserver` entity. The default DNS selectors cover
 CoreDNS and a pod-networked NodeLocal DNSCache (Cilium LocalRedirectPolicy).
+
+With `bootstrapToken.ttl` set the provider creates one bootstrap token Secret
+per VM in `kube-system` and writes it to `cluster.token` of that VM's config;
+the worker config Secret then needs no token. The chart ships no RBAC, so
+bind a Role in `kube-system` granting `create` on `secrets` to the provider's
+ServiceAccount (the README at the repository root has the manifest). That
+right is broad: a ValidatingAdmissionPolicy limiting the account to well
+formed token Secrets and denying UPDATE and DELETE is strongly recommended,
+and the rules are listed in the root README under "Bootstrap tokens". A live
+token in a group bound to node-client CSR auto-approval lets its holder obtain
+a node client certificate for any node name, so keep the TTL short. The
+policy also allows egress to the `kube-apiserver` entity in that case. Set the
+flags through `bootstrapToken`, not `args`: the schema refuses
+`bootstrap-token-ttl` and `bootstrap-token-groups` there.
 
 The Secret volumes use `defaultMode: 288`, which is `0440` in decimal.
 

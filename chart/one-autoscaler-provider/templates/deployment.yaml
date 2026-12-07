@@ -7,6 +7,10 @@ metadata:
   name: {{ include "oap.fullname" . }}
   labels:
     {{- include "oap.labels" . | nindent 4 }}
+  {{- with .Values.deploymentAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   # One instance only: accepted requests are held in memory.
   replicas: 1
@@ -28,7 +32,7 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: {{ include "oap.serviceAccountName" . }}
-      automountServiceAccountToken: {{ include "oap.nodeGC" . }}
+      automountServiceAccountToken: {{ include "oap.kubeAPI" . }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -49,6 +53,12 @@ spec:
             - --worker-config-file=/etc/one-autoscaler/worker/worker.yaml
             {{- range $k, $v := .Values.args }}
             - {{ printf "--%s=%s" $k (include "oap.argValue" $v) | quote }}
+            {{- end }}
+            {{- with .Values.bootstrapToken.ttl }}
+            - {{ printf "--bootstrap-token-ttl=%s" . | quote }}
+            {{- end }}
+            {{- with .Values.bootstrapToken.groups }}
+            - {{ printf "--bootstrap-token-groups=%s" . | quote }}
             {{- end }}
           env:
             - name: ONE_AUTOSCALER_XMLRPC_ENDPOINT

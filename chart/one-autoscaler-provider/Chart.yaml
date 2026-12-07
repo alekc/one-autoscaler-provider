@@ -2,8 +2,8 @@ apiVersion: v2
 name: one-autoscaler-provider
 description: cluster-autoscaler externalgrpc cloud provider for OpenNebula
 type: application
-version: 0.1.0
-appVersion: "0.1.0"
+version: 0.2.0
+appVersion: "0.2.0"
 kubeVersion: ">=1.27.0-0"
 home: https://github.com/alekc/one-autoscaler-provider
 sources:
@@ -19,5 +19,9 @@ annotations:
     - name: Source
       url: https://github.com/alekc/one-autoscaler-provider
   artifacthub.io/changes: |
+    - kind: added
+      description: bootstrapToken.ttl and bootstrapToken.groups enable per-VM bootstrap tokens
+    - kind: added
+      description: deploymentAnnotations for the Deployment metadata
     - kind: added
       description: Initial chart with Deployment, Service, ServiceAccount, optional CiliumNetworkPolicy and cloud-config Secret

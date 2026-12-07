@@ -47,6 +47,18 @@ resources:
     cpu: 500m
     memory: 256Mi
 
+# Per-VM Kubernetes bootstrap tokens. Empty ttl leaves the feature off (the
+# worker config must then carry cluster.token). When set (1m to 1h), the
+# provider creates one Secret per VM in kube-system: you must grant it
+# create on secrets there. See the chart README.
+bootstrapToken:
+  ttl: ""
+  # Comma separated; empty keeps the flag default system:bootstrappers:nodes.
+  groups: ""
+
+# Annotations of the Deployment itself (podAnnotations is for the pods).
+deploymentAnnotations: {}
+
 podAnnotations: {}
 podLabels: {}
 priorityClassName: ""
