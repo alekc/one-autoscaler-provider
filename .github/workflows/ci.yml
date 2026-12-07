@@ -59,10 +59,10 @@ jobs:
       - name: go version
         run: go version
       - name: govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 -test ./...
       - name: govulncheck contracttest
         working-directory: contracttest
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 -test ./...
 
   chart:
     runs-on: ubuntu-24.04
@@ -82,6 +82,32 @@ jobs:
             helm template one-autoscaler-provider chart/one-autoscaler-provider \
               -n one-autoscaler -f "$v" > /dev/null
           done
+      - name: tls cloud-config and validation rules
+        shell: bash
+        run: |
+          c=chart/one-autoscaler-provider
+          out=$(helm template x "$c" -n ns -f chart/ci-values-mtls.yaml \
+            -s templates/cloud-config-secret.yaml)
+          for k in cert key cacert; do
+            grep -q "^    $k: \"/" <<<"$out" || { echo "missing $k in cloud-config"; exit 1; }
+          done
+          expect_fail() {
+            if helm template x "$c" -n ns "$@" > /dev/null 2>&1; then
+              echo "render should have failed: $*"; exit 1
+            fi
+          }
+          # tls set only in part
+          expect_fail -f chart/ci-values-mtls.yaml --set clusterAutoscaler.cloudConfig.tls.key=
+          # tls set without the tls-* args
+          expect_fail -f chart/ci-values.yaml --set clusterAutoscaler.cloudConfig.create=true \
+            --set clusterAutoscaler.cloudConfig.tls.cert=/a \
+            --set clusterAutoscaler.cloudConfig.tls.key=/b \
+            --set clusterAutoscaler.cloudConfig.tls.cacert=/c
+          # create with the tls-* args but no cloudConfig.tls
+          expect_fail -f chart/ci-values-mtls.yaml \
+            --set clusterAutoscaler.cloudConfig.tls.cert= \
+            --set clusterAutoscaler.cloudConfig.tls.key= \
+            --set clusterAutoscaler.cloudConfig.tls.cacert=
 
   image:
     runs-on: ubuntu-24.04
