@@ -16,18 +16,21 @@ and returns at once (cluster-autoscaler's `grpc_timeout` defaults to 5s). The
 whole delta is accepted or none of it. A background worker then, per VM:
 
 1. allocates the VM on HOLD from a generated template (name `<prefix><random>`),
-2. merges a CONTEXT carrying the per-VM Talos config (`USER_DATA`) into it,
-3. releases it.
+2. with `--bootstrap-token-ttl` set, mints a bootstrap token for it (see
+   Bootstrap tokens),
+3. merges a CONTEXT carrying the per-VM Talos config (`USER_DATA`) into it,
+4. releases it.
 
 The Talos worker config given with `--worker-config-file` is patched so that
 `machine.kubelet.extraArgs.provider-id` is `one://<vmid>` in the v1alpha1
 document only. The kubelet therefore registers its Node with the provider id
 cluster-autoscaler expects, and nothing needs to patch Nodes afterwards. The
 config is checked at startup (it must hold exactly one v1alpha1 document the
-patcher can handle) and read once: to rotate the bootstrap token inside it,
-change the file and restart the process.
+patcher can handle) and read once. Without per-VM tokens it must carry a
+non-empty `cluster.token`, shared by every VM: to rotate it, change the file
+and restart the process.
 
-With `--release=false` step 3 is skipped: the VM stays on HOLD with its
+With `--release=false` step 4 is skipped: the VM stays on HOLD with its
 CONTEXT written, so it can be inspected before anything boots. It still
 counts as a `creating` instance, so after `--placement-timeout` it is
 reported with error info and cluster-autoscaler deletes it.
@@ -146,6 +149,8 @@ missing.
 | `--node-labels` | none | extra template node labels, `k=v,k=v` |
 | `--tls-cert`, `--tls-key`, `--tls-client-ca` | none | mTLS; all three or none |
 | `--node-gc` | `false` | delete pool Nodes whose VM is gone (see Node GC) |
+| `--bootstrap-token-ttl` | `0` | lifetime of a per-VM bootstrap token, from `1m` to `1h`; `0` turns minting off (see Bootstrap tokens) |
+| `--bootstrap-token-groups` | `system:bootstrappers:nodes` | `auth-extra-groups` of each token, comma separated; every item must match `^system:bootstrappers:[a-z0-9:-]{0,255}[a-z0-9]$` |
 | `--node-gc-notready` | `10m` | how long a Node's Ready condition must be non-True before Node GC may delete it |
 
 With mTLS configured the server requires and verifies client certificates. The
@@ -216,6 +221,80 @@ A ValidatingAdmissionPolicy that limits the service account's deletes to
 Nodes with the name prefix and a `one://` provider id is a sensible fence on
 top of it.
 
+## Bootstrap tokens
+
+By default every VM boots with the same `cluster.token` from the worker
+config, a long-lived credential. With `--bootstrap-token-ttl` (opt in, `0`
+disables it, otherwise `1m` to `1h`) the server mints one token per VM
+instead. After the VM exists on HOLD and before its CONTEXT is written, it
+creates a Secret `bootstrap-token-<id>` in `kube-system` and sets
+`cluster.token` of that VM's config to `<id>.<secret>`. The token expires
+after the TTL, and the Kubernetes token cleaner deletes the Secret then.
+Nothing else is read, updated or deleted: the only API call is a Secret
+create. If minting fails the VM is terminated like any other failed step and
+the request becomes a failed provision.
+
+The Secret has type `bootstrap.kubernetes.io/token`, the keys `token-id`,
+`token-secret`, `expiration` (RFC 3339, UTC), `usage-bootstrap-authentication`
+(`true`), `auth-extra-groups` (from `--bootstrap-token-groups`) and
+`description`, the label `app.kubernetes.io/managed-by=one-autoscaler-provider`
+and the annotation `one-autoscaler-provider/vm-id`. The token id and secret
+are random, 6 and 16 characters of `[a-z0-9]`. The log line carries the token
+id, the expiry and the VM id, never the secret. Metrics:
+`one_autoscaler_bootstrap_tokens_minted_total` and
+`one_autoscaler_bootstrap_token_errors_total`.
+
+Choose a TTL longer than a VM takes to boot and join (a first boot can take
+minutes), and keep it short. A token whose VM failed later in the create path
+is not deleted by the server; it expires on its own.
+
+It needs the in-cluster config, like the Node GC. Grant the server's service
+account a Role in `kube-system` (not shipped in the Helm chart):
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: one-autoscaler-provider-bootstrap-tokens
+  namespace: kube-system
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create]
+```
+
+Bind it to the service account with a RoleBinding in `kube-system`.
+
+The right to create Secrets in `kube-system` is broad, so a
+ValidatingAdmissionPolicy that fences it is strongly recommended. Scope it
+to requests from the provider's service account and have it require, for a
+CREATE:
+
+- type `bootstrap.kubernetes.io/token`;
+- name equal to `bootstrap-token-` plus the `token-id` value;
+- `token-id` matching `^[a-z0-9]{6}$` and `token-secret` matching
+  `^[a-z0-9]{16}$`;
+- no data keys other than `token-id`, `token-secret`, `expiration`,
+  `usage-bootstrap-authentication`, `auth-extra-groups` and `description`;
+- `auth-extra-groups` made only of the groups you allow, all under
+  `system:bootstrappers:`;
+- `usage-bootstrap-authentication` equal to `true`;
+- `expiration` in RFC 3339 and later than `creationTimestamp` but no more
+  than one hour after it (keep `--bootstrap-token-ttl` below an hour with some
+  margin, so clock skew between the provider and the API server cannot trip
+  this);
+- the label `app.kubernetes.io/managed-by=one-autoscaler-provider`;
+- no finalizers and no ownerReferences.
+
+The policy should deny UPDATE and DELETE of Secrets by that account outright.
+
+Residual risk: a live bootstrap token that belongs to a group bound to
+node-client CSR auto-approval (the usual `system:bootstrappers:nodes` setup)
+lets whoever holds it obtain a client certificate for any node name. The
+fence cannot prevent that, since it is what the token is for. A per-VM token
+shrinks the window to the TTL and keeps one VM's token from outliving it, but
+keep the TTL short and the group list narrow.
+
 ## Configuring cluster-autoscaler
 
 Run cluster-autoscaler with `--cloud-provider=externalgrpc` and
@@ -246,6 +325,8 @@ port with neither that policy nor mTLS unless told to.
 A `v<semver>` tag runs `.github/workflows/release.yml`: the tests, then the
 image `ghcr.io/alekc/one-autoscaler-provider` (tags `vX.Y.Z` and `X.Y.Z`) and
 the chart `oci://ghcr.io/alekc/charts/one-autoscaler-provider` at `X.Y.Z`.
+A prerelease tag such as `v0.2.0-rc.1` publishes image `v0.2.0-rc.1` and
+`0.2.0-rc.1`, and chart `0.2.0-rc.1`.
 
 A new GitHub Container Registry package is private. Visibility can only be
 changed in the GitHub web UI (the package's settings, "Change visibility"),
