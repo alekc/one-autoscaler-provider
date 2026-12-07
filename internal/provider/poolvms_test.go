@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"errors"
 	"net/netip"
 	"testing"
@@ -52,5 +53,58 @@ func TestPoolVMsByName(t *testing.T) {
 	e.now = e.now.Add(time.Minute + time.Second)
 	if vms, fresh := e.s.PoolVMsByName(name); fresh || len(vms) != 2 {
 		t.Fatalf("stale listing: fresh %v, %d vms", fresh, len(vms))
+	}
+}
+
+// A VM this server terminated is still in the snapshot until the next
+// listing; it must not look ACTIVE, and still counts for duplicate names.
+func TestPoolVMsByNameMarksTerminated(t *testing.T) {
+	e := newEnv(t)
+	name := testPrefix + "abc123"
+	a := e.f.Add(testUID, name, one.StateActive, one.LCMRunning)
+	b := e.f.Add(testUID, name, one.StateActive, one.LCMRunning)
+	e.f.SetIPs(a, netip.MustParseAddr("192.0.2.10"))
+	e.refresh()
+	if err := e.deleteNodes(node(instanceID(a), name)); err != nil {
+		t.Fatal(err)
+	}
+	if e.f.Has(a) {
+		t.Fatal("fake did not terminate the VM")
+	}
+	vms, fresh := e.s.PoolVMsByName(name)
+	if !fresh || len(vms) != 2 {
+		t.Fatalf("before the next listing: %+v fresh %v", vms, fresh)
+	}
+	if vms[0].ID != a || vms[0].State != one.StateDone || !vms[0].Terminating() {
+		t.Fatalf("terminated VM returned as %+v", vms[0])
+	}
+	if vms[1].ID != b || vms[1].State != one.StateActive {
+		t.Fatalf("other VM returned as %+v", vms[1])
+	}
+	e.refresh()
+	if vms, _ := e.s.PoolVMsByName(name); len(vms) != 1 || vms[0].ID != b {
+		t.Fatalf("after the next listing: %+v", vms)
+	}
+}
+
+// The snapshot is dated when ListMine returns: a slow lease lookup after it
+// must not make the listing look newer than it is.
+func TestListingDatedBeforeLeaseLookup(t *testing.T) {
+	e := newEnv(t)
+	name := testPrefix + "abc123"
+	e.f.Add(testUID, name, one.StateActive, one.LCMRunning)
+	listedAt := e.now
+	e.f.Hook = func(_ context.Context, op string) error {
+		if op == "leases" {
+			e.now = e.now.Add(3 * time.Minute)
+		}
+		return nil
+	}
+	e.sync()
+	if _, at, _ := e.s.Misses(); !at.Equal(listedAt) {
+		t.Fatalf("refreshedAt = %v, want the listing time %v", at, listedAt)
+	}
+	if _, fresh := e.s.PoolVMsByName(name); fresh {
+		t.Fatal("a listing 3m old must be stale with a 2m bound")
 	}
 }

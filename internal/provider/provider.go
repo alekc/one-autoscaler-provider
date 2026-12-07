@@ -292,6 +292,8 @@ func (s *Server) refresh(ctx context.Context, timeout time.Duration, withLeases 
 	if err != nil {
 		return s.listFailed(err)
 	}
+	// The snapshot is as old as the listing, not the lease lookup after it.
+	now := s.now()
 	leases, leasesOK := 0, false
 	if withLeases {
 		var lerr error
@@ -302,7 +304,6 @@ func (s *Server) refresh(ctx context.Context, timeout time.Duration, withLeases 
 			leasesOK = true
 		}
 	}
-	now := s.now()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
