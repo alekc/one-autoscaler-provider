@@ -35,7 +35,9 @@ func main() {
 	flag.BoolVar(&opts.seedUnknown, "seed-unknown", false,
 		"seed a long-running member in the UNKNOWN LCM state")
 	control := flag.Bool("control", false,
-		"read start, stop, hold, age and count commands from stdin (restart scenarios)")
+		"read commands from stdin, one per line, each answered by one line: "+
+			"start <name> (READY {json}), stop <name>, hold <age-seconds> (VM <id>), "+
+			"age <id> <seconds>, count (COUNT <n>)")
 	maxSize := flag.Int("max-size", 5, "node group max size")
 	flag.Parse()
 	var err error

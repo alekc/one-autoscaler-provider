@@ -27,13 +27,7 @@ type replica struct {
 }
 
 // runControl runs several provider servers over one fake OpenNebula, driven
-// by one command per line on in and answered by one line each on out:
-//
-//	start <name>        new server; "READY {"name":..,"addr":..}"
-//	stop <name>         hard stop, as a killed pod; "OK"
-//	hold <age-seconds>  a VM left on HOLD by a dead server; "VM <id>"
-//	age <id> <seconds>  make a VM older; "OK"
-//	count               VMs in the fake; "COUNT <n>"
+// by one command per line on in and answered by one line each on out.
 func runControl(maxSize int, in io.Reader, out io.Writer) error {
 	f := one.NewFake(uid)
 	f.AutoRun = true
