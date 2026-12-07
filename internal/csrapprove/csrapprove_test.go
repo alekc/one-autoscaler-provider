@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"log/slog"
 	"net"
@@ -96,6 +97,29 @@ type spec struct {
 	request          []byte
 	conditions       []certv1.CertificateSigningRequestCondition
 	cert             []byte
+	// raw16 encodes every IP SAN in 16 bytes; x509 would shorten an
+	// IPv4-mapped address to 4.
+	raw16 bool
+}
+
+// sanExtension builds a subjectAltName with DNS names and 16-byte IPs. Set
+// in ExtraExtensions, it replaces the one x509 would generate.
+func sanExtension(t *testing.T, dns, ips []string) pkix.Extension {
+	t.Helper()
+	var names []asn1.RawValue
+	for _, d := range dns {
+		names = append(names, asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 2,
+			Bytes: []byte(d)})
+	}
+	for _, ip := range ips {
+		names = append(names, asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 7,
+			Bytes: net.ParseIP(ip).To16()})
+	}
+	val, err := asn1.Marshal(names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pkix.Extension{Id: asn1.ObjectIdentifier{2, 5, 29, 17}, Value: val}
 }
 
 func valid() spec {
@@ -121,6 +145,10 @@ func (s spec) csr(t *testing.T) *certv1.CertificateSigningRequest {
 		}
 		for _, ip := range s.ips {
 			tpl.IPAddresses = append(tpl.IPAddresses, net.ParseIP(ip))
+		}
+		if s.raw16 {
+			tpl.DNSNames, tpl.IPAddresses = nil, nil
+			tpl.ExtraExtensions = []pkix.Extension{sanExtension(t, s.dns, s.ips)}
 		}
 		der, err := x509.CreateCertificateRequest(rand.Reader, tpl, key)
 		if err != nil {
@@ -241,6 +269,29 @@ func TestHandle(t *testing.T) {
 		{name: "no server auth usage", mut: func(s *spec) {
 			s.usages = []certv1.KeyUsage{certv1.UsageDigitalSignature}
 		}, reason: ReasonUsages},
+		{name: "server auth alone", mut: func(s *spec) {
+			s.usages = []certv1.KeyUsage{certv1.UsageServerAuth}
+		}, reason: ReasonUsages},
+		{name: "key encipherment without digital signature", mut: func(s *spec) {
+			s.usages = []certv1.KeyUsage{certv1.UsageKeyEncipherment, certv1.UsageServerAuth}
+		}, reason: ReasonUsages},
+		{name: "digital signature and server auth", mut: func(s *spec) {
+			s.usages = []certv1.KeyUsage{certv1.UsageDigitalSignature, certv1.UsageServerAuth}
+		}, ok: true},
+		// x509 writes a mapped address in 4 bytes: it is the IPv4 address.
+		{name: "ipv4-mapped ip SAN of the VM", mut: func(s *spec) {
+			s.ips = []string{"::ffff:192.0.2.10"}
+		}, ok: true},
+		{name: "ipv4-mapped ip SAN of another pool VM", mut: func(s *spec) {
+			s.ips = []string{"::ffff:" + otherIP}
+		}, reason: ReasonIPMismatch},
+		// In 16 bytes, x509.ParseCertificateRequest refuses the request.
+		{name: "16-byte ipv4-mapped ip SAN of the VM", mut: func(s *spec) {
+			s.ips, s.raw16 = []string{"::ffff:192.0.2.10"}, true
+		}, reason: ReasonInvalidRequest},
+		{name: "16-byte ipv6 ip SAN of the VM", mut: func(s *spec) {
+			s.ips, s.raw16 = []string{"2001:db8::10"}, true
+		}, ok: true},
 		{name: "no SANs", mut: func(s *spec) { s.dns, s.ips = nil, nil }, reason: ReasonSANs},
 		{name: "dns only", mut: func(s *spec) { s.ips = nil }, reason: ReasonSANs},
 		{name: "email SAN",
@@ -263,6 +314,18 @@ func TestHandle(t *testing.T) {
 		{name: "VM not active", vms: func(f *fakeListing) {
 			f.vms[0].State, f.vms[0].LCMState = one.StatePending, 0
 		}, reason: ReasonVMNotActive, retry: true},
+		{name: "VM terminated by the provider", vms: func(f *fakeListing) {
+			f.vms[0].State, f.vms[0].LCMState = one.StateDone, 0
+		}, reason: ReasonVMNotActive, retry: true},
+		{name: "VM in EPILOG", vms: func(f *fakeListing) { f.vms[0].LCMState = one.LCMEpilog },
+			reason: ReasonVMNotActive, retry: true},
+		{name: "VM in SHUTDOWN", vms: func(f *fakeListing) { f.vms[0].LCMState = one.LCMShutdown },
+			reason: ReasonVMNotActive, retry: true},
+		{name: "VM in CLEANUP_DELETE",
+			vms:    func(f *fakeListing) { f.vms[0].LCMState = one.LCMCleanupDel },
+			reason: ReasonVMNotActive, retry: true},
+		{name: "VM in BOOT_FAILURE", vms: func(f *fakeListing) { f.vms[0].LCMState = 36 },
+			reason: ReasonVMNotActive, retry: true},
 		{name: "VM not listed yet", vms: func(f *fakeListing) { f.vms = f.vms[1:] },
 			reason: ReasonVMNotFound, retry: true},
 		{name: "stale listing", vms: func(f *fakeListing) { f.fresh = false },
@@ -412,6 +475,93 @@ func TestAPIErrorCountedAndRetried(t *testing.T) {
 	e.now = created.Add(giveUpAfter)
 	if e.a.handle(context.Background(), csr) {
 		t.Fatal("an API error after the window must give up")
+	}
+}
+
+// A stale cached copy seen again after the approval is neither written
+// again nor counted as a rejection, even if the listing changed meanwhile.
+func TestApprovedNotDecidedAgain(t *testing.T) {
+	csr := valid().csr(t)
+	e := newEnv(t, csr)
+	if e.a.handle(context.Background(), csr) {
+		t.Fatal("approval must not retry")
+	}
+	e.vms.vms = e.vms.vms[1:]
+	if e.a.handle(context.Background(), csr) {
+		t.Fatal("an approved request must not be retried")
+	}
+	if n := len(e.writes()); n != 1 {
+		t.Fatalf("%d writes, want 1", n)
+	}
+	for _, r := range reasons {
+		if got := e.rejected(r); got != 0 {
+			t.Errorf("rejected{%s} = %v after an approval", r, got)
+		}
+	}
+}
+
+// RBAC or an admission policy refusing the approval is final: counted once,
+// not retried, and the request is not decided again.
+func TestRefusedApprovalIsTerminal(t *testing.T) {
+	gr := schema.GroupResource{Group: "certificates.k8s.io", Resource: "certificatesigningrequests"}
+	for name, err := range map[string]error{
+		"forbidden": apierrors.NewForbidden(gr, "csr-1", context.Canceled),
+		"invalid":   apierrors.NewInvalid(schema.GroupKind{Group: gr.Group, Kind: "CertificateSigningRequest"}, "csr-1", nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			csr := valid().csr(t)
+			e := newEnv(t, csr)
+			calls := 0
+			e.cs.PrependReactor("update", "certificatesigningrequests",
+				func(k8stesting.Action) (bool, runtime.Object, error) {
+					calls++
+					return true, nil, err
+				})
+			for range 2 {
+				if e.a.handle(context.Background(), csr) {
+					t.Fatal("a refused approval must not retry")
+				}
+			}
+			if calls != 1 || testutil.ToFloat64(e.a.m.Errors) != 1 ||
+				testutil.ToFloat64(e.a.m.Approved) != 0 {
+				t.Fatalf("calls %d errors %v", calls, testutil.ToFloat64(e.a.m.Errors))
+			}
+		})
+	}
+}
+
+// Conflicts until the window closes end in one counted error.
+func TestConflictGiveUpCountsError(t *testing.T) {
+	csr := valid().csr(t)
+	e := newEnv(t, csr)
+	e.cs.PrependReactor("update", "certificatesigningrequests",
+		func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewConflict(schema.GroupResource{
+				Group: "certificates.k8s.io", Resource: "certificatesigningrequests"}, csr.Name, nil)
+		})
+	e.now = created.Add(giveUpAfter)
+	if e.a.handle(context.Background(), csr) {
+		t.Fatal("a conflict after the window must give up")
+	}
+	if got := testutil.ToFloat64(e.a.m.Errors); got != 1 {
+		t.Fatalf("errors = %v, want 1", got)
+	}
+}
+
+// Items drained from the queue after cancellation are dropped quietly.
+func TestCancelledContextSkips(t *testing.T) {
+	csr := valid().csr(t)
+	e := newEnv(t, csr)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if e.a.handle(ctx, csr) {
+		t.Fatal("must not retry after cancellation")
+	}
+	if len(e.writes()) != 0 || e.vms.calls != 0 || testutil.ToFloat64(e.a.m.Errors) != 0 {
+		t.Fatal("a request was evaluated after cancellation")
+	}
+	if e.a.handle(context.Background(), csr); len(e.writes()) != 1 {
+		t.Fatal("a skipped request must still be approvable later")
 	}
 }
 

@@ -248,7 +248,8 @@ type verdict struct {
 
 // handle decides one CSR and reports whether to retry it later.
 func (a *Approver) handle(ctx context.Context, csr *certv1.CertificateSigningRequest) bool {
-	if a.isDone(csr.UID) || finished(csr) {
+	// Shutting down: items still drained from the queue are dropped quietly.
+	if ctx.Err() != nil || a.isDone(csr.UID) || finished(csr) {
 		return false
 	}
 	if csr.Spec.SignerName != certv1.KubeletServingSignerName {
@@ -330,9 +331,9 @@ func (a *Approver) check(csr *certv1.CertificateSigningRequest, node string) ver
 			detail: fmt.Sprintf("%d pool VMs share the name", len(vms))}
 	}
 	vm := vms[0]
-	if vm.State != one.StateActive {
+	if vm.State != one.StateActive || vm.Terminating() || vm.InFailure() {
 		return verdict{reason: ReasonVMNotActive, retry: true,
-			detail: fmt.Sprintf("vm %d in state %d", vm.ID, vm.State)}
+			detail: fmt.Sprintf("vm %d in state %d lcm %d", vm.ID, vm.State, vm.LCMState)}
 	}
 	for _, ip := range req.IPAddresses {
 		addr, ok := netip.AddrFromSlice(ip)
@@ -369,8 +370,9 @@ func parseRequest(csr *certv1.CertificateSigningRequest, node string) (*x509.Cer
 	if !slices.Contains(csr.Spec.Groups, nodesGroup) {
 		return bad(ReasonGroups, "requester is not in "+nodesGroup)
 	}
-	if !slices.Contains(csr.Spec.Usages, certv1.UsageServerAuth) {
-		return bad(ReasonUsages, "no server auth usage")
+	if !slices.Contains(csr.Spec.Usages, certv1.UsageServerAuth) ||
+		!slices.Contains(csr.Spec.Usages, certv1.UsageDigitalSignature) {
+		return bad(ReasonUsages, "server auth or digital signature usage missing")
 	}
 	for _, u := range csr.Spec.Usages {
 		if !slices.Contains(allowedUsages, u) {
@@ -405,14 +407,24 @@ func (a *Approver) approve(ctx context.Context, csr *certv1.CertificateSigningRe
 	cctx, cancel := context.WithTimeout(ctx, a.cfg.CallTimeout)
 	defer cancel()
 	_, err := a.csrs.UpdateApproval(cctx, cp.Name, cp, metav1.UpdateOptions{})
+	conflict := false
 	switch {
 	case err == nil:
+		// A stale cached copy queued meanwhile must not be decided again.
+		a.markDone(csr.UID)
 		a.m.Approved.Inc()
 		a.log.Info("csr approved", "csr", csr.Name, "node", node, "vmid", vmID)
 		return false
 	case apierrors.IsNotFound(err):
 		return false
+	case apierrors.IsForbidden(err) || apierrors.IsInvalid(err):
+		// RBAC or an admission policy refused it; retrying cannot help.
+		a.markDone(csr.UID)
+		a.m.Errors.Inc()
+		a.log.Warn("csr approval refused", "csr", csr.Name, "node", node, "err", err)
+		return false
 	case apierrors.IsConflict(err):
+		conflict = true
 		a.log.Info("csr changed since it was read, retrying", "csr", csr.Name)
 	default:
 		a.m.Errors.Inc()
@@ -422,6 +434,10 @@ func (a *Approver) approve(ctx context.Context, csr *certv1.CertificateSigningRe
 		return true
 	}
 	a.markDone(csr.UID)
+	if conflict {
+		// A transient failure was counted above; a conflict was not.
+		a.m.Errors.Inc()
+	}
 	a.log.Info("csr approval gave up", "csr", csr.Name, "node", node)
 	return false
 }
