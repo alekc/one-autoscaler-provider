@@ -524,7 +524,9 @@ reported as creating until it is older than `--placement-timeout`, then as
 failed (`one-stuck-on-hold`), which makes cluster-autoscaler delete it. The
 new process never fills in its user data or releases it.
 A HOLD VM already older than `--provision-error-window`, for example after a
-long outage, is not flagged and needs manual cleanup. A graceful stop during a
+long outage, is no longer flagged: it is reported as creating without error
+info. Delete it by hand if it is still listed after cluster-autoscaler's
+`--max-node-provision-time`. A graceful stop during a
 provision rolls the in-flight VM back, and cluster-autoscaler asks again.
 
 ## Known limits
@@ -532,8 +534,9 @@ provision rolls the in-flight VM back, and cluster-autoscaler asks again.
 - Accepted requests and failed provisions are held in memory. A restart loses
   both; cluster-autoscaler asks again on its next loop. A VM left on HOLD by a
   crash is reported failed after `--placement-timeout` if it is still younger
-  than `--provision-error-window`; either way it is cleaned up through
-  cluster-autoscaler (an older one via its unregistered-node cleanup).
+  than `--provision-error-window`, and cluster-autoscaler then deletes it. An
+  older one is reported as creating without error info; delete it by hand if
+  it is still listed after `--max-node-provision-time`.
 - The OpenNebula calls were verified against a fake and the goca and OpenNebula
   7.0.1 sources only. Not exercised live: CONTEXT merge on a HOLD VM, resolving
   the user id with `one.user.info(-1)`, the kubelet registering with the
