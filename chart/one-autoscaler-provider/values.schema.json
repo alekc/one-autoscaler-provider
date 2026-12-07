@@ -173,7 +173,16 @@
           "properties": {
             "create": { "type": "boolean" },
             "name": { "$ref": "#/definitions/dnsName" },
-            "grpcTimeout": { "type": "string", "pattern": "^[0-9]+(ms|s|m)$" }
+            "grpcTimeout": { "type": "string", "pattern": "^[0-9]+(ms|s|m)$" },
+            "tls": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "cert": { "type": "string" },
+                "key": { "type": "string" },
+                "cacert": { "type": "string" }
+              }
+            }
           }
         }
       }

@@ -20,6 +20,14 @@ args:
   tls-key: /etc/one-autoscaler/tls/tls.key
   tls-client-ca: /etc/one-autoscaler/tls/ca.crt
 
+clusterAutoscaler:
+  cloudConfig:
+    create: true
+    tls:
+      cert: /etc/cluster-autoscaler-grpc/tls.crt
+      key: /etc/cluster-autoscaler-grpc/tls.key
+      cacert: /etc/cluster-autoscaler-grpc/ca.crt
+
 extraVolumes:
   - name: tls
     secret:

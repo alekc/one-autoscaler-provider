@@ -48,17 +48,21 @@ value at `helm template` / `install` time.
 | `networkPolicy.dns.toHost` | `false` | also allow DNS to the `host` entity, for a node-local resolver on the host network |
 | `networkPolicy.dns.ports` | `["53"]` | DNS ports, allowed over UDP and TCP |
 | `networkPolicy.xmlrpc` | `[]`, at least one when enabled | `{cidr, port}` of the OpenNebula endpoint |
-| `clusterAutoscaler.cloudConfig.create` | `false` | render the cloud-config Secret (plain gRPC only) |
+| `clusterAutoscaler.cloudConfig.create` | `false` | render the cloud-config Secret |
 | `clusterAutoscaler.cloudConfig.name` | `cluster-autoscaler-cloud-config` | its name; key `cloud-config` |
 | `clusterAutoscaler.cloudConfig.grpcTimeout` | `5s` | `grpc_timeout` in it |
+| `clusterAutoscaler.cloudConfig.tls.cert`, `.key`, `.cacert` | empty | client certificate, key and server CA as paths inside the cluster-autoscaler pod; rendered as `cert`, `key`, `cacert` |
 
 The gRPC port can create and delete VMs, so rendering fails unless it is
 protected: set `networkPolicy.enabled`, or the `args.tls-cert`, `tls-key` and
 `tls-client-ca` mTLS args, or opt out with `allowUnauthenticatedGRPC: true`.
 
-With the `tls-*` args, `clusterAutoscaler.cloudConfig.create` is refused: the
-cloud-config must then carry the client `cert`, `key` and `cacert`, so create
-that Secret yourself. `chart/ci-values-mtls.yaml` shows the mTLS values.
+With the `tls-*` args and `clusterAutoscaler.cloudConfig.create`, the three
+`cloudConfig.tls` paths are required, and they are refused without the `tls-*`
+args (a TLS client against a plain server). They must be set all together.
+Mount the files into the cluster-autoscaler pod yourself; both sides read them
+at start, so a renewal needs a restart. `chart/ci-values-mtls.yaml` shows the
+mTLS values.
 
 Endpoint selectors without a `k8s:io.kubernetes.pod.namespace` label match
 pods in the release namespace only. With `args.node-gc` or `args.csr-approve`

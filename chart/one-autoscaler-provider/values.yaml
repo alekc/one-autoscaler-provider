@@ -119,8 +119,14 @@ networkPolicy:
 
 clusterAutoscaler:
   cloudConfig:
-    # Renders the cloud-config Secret cluster-autoscaler mounts. Plain gRPC
-    # only: with the tls-* args, manage the cloud-config yourself.
+    # Renders the cloud-config Secret cluster-autoscaler mounts. With the
+    # tls-* args set, tls below is required; without them it must be empty.
     create: false
     name: cluster-autoscaler-cloud-config
     grpcTimeout: 5s
+    # Client side of mTLS, as file paths inside the cluster-autoscaler pod
+    # (mount them yourself). All three or none; read once at start.
+    tls:
+      cert: ""
+      key: ""
+      cacert: ""
