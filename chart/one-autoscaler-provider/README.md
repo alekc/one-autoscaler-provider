@@ -120,7 +120,9 @@ to each new VM's Talos API on port 50000 instead of writing it to `USER_DATA`
 (see "Worker config delivery" in the root README). It then needs the
 Kubernetes API whatever else is on: the token is mounted, the policy allows
 egress to `kube-apiserver`, and you bind a ClusterRole with `nodes` `list` to
-the ServiceAccount (the provider exits at startup without it). With
+the ServiceAccount (the provider exits at startup without it); an external
+binding must grant `nodes` `list`. The port in `networkPolicy.talosAPI` must
+be `50000`. Only IPv4 addresses are used. With
 `networkPolicy.enabled` the render fails unless `networkPolicy.talosAPI` lists
 the CIDRs that cover the pool VMs, as `toCIDR` egress on their port. The same
 ports are also allowed to the `remote-node` entity, because an address reused
