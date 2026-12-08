@@ -7,13 +7,15 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"fmt"
 	"net"
 	"net/netip"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	machineapi "github.com/siderolabs/talos/pkg/machinery/api/machine"
 	"github.com/siderolabs/talos/pkg/machinery/client"
@@ -79,34 +81,62 @@ func insecureTLS() *tls.Config {
 }
 
 // Probe opens one TLS connection to the node and classifies the answer. It
-// sends no request. The error is set for Failed only.
+// sends no request. The error is set for Failed only. Maintenance needs
+// positive evidence: h2 negotiated and no alert while the read window lasts.
 func (c *Client) Probe(ctx context.Context, ip netip.Addr) (Class, error) {
 	var d net.Dialer
 	raw, err := d.DialContext(ctx, "tcp", c.addr(ip))
 	if err != nil {
-		return classifyDial(err)
+		return classify(ctx, err)
 	}
 	defer func() { _ = raw.Close() }()
-	if dl, ok := ctx.Deadline(); ok {
-		_ = raw.SetDeadline(dl)
-	}
+	// A cancelled or expired ctx closes the connection under a blocked call.
+	defer context.AfterFunc(ctx, func() { _ = raw.Close() })()
 	conn := tls.Client(raw, insecureTLS())
 	if err := conn.HandshakeContext(ctx); err != nil {
-		return classifyHandshake(err)
+		return classify(ctx, err)
+	}
+	if conn.ConnectionState().NegotiatedProtocol != "h2" {
+		return Failed, errors.New("node did not negotiate h2")
 	}
 	wait := c.ProbeWait
 	if wait <= 0 {
 		wait = time.Second
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(wait))
+	until := time.Now().Add(wait)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(until) {
+		until = dl
+	}
+	_ = conn.SetReadDeadline(until)
 	var b [1]byte
 	_, err = conn.Read(b[:])
-	switch {
-	case err == nil, isTimeout(err):
+	if cerr := ctx.Err(); cerr != nil {
+		return classify(ctx, cerr)
+	}
+	// The read can time out a moment before ctx notices its own deadline.
+	if dl, ok := ctx.Deadline(); ok && !time.Now().Before(dl) {
+		return NotReady, nil
+	}
+	if err == nil || isTimeout(err) {
 		return Maintenance, nil
-	case strings.Contains(err.Error(), "certificate required"):
+	}
+	return classify(ctx, err)
+}
+
+// classify maps an error to a class. A done ctx decides first: its deadline
+// means not ready, its cancellation means the probe was abandoned.
+func classify(ctx context.Context, err error) (Class, error) {
+	switch ctx.Err() {
+	case nil:
+	case context.DeadlineExceeded:
+		return NotReady, nil
+	default:
+		return Failed, ctx.Err()
+	}
+	if strings.Contains(err.Error(), "certificate required") {
 		return Configured, nil
-	case errors.Is(err, syscall.ECONNRESET):
+	}
+	if notReady(err) {
 		return NotReady, nil
 	}
 	return Failed, err
@@ -115,23 +145,6 @@ func (c *Client) Probe(ctx context.Context, ip netip.Addr) (Class, error) {
 func isTimeout(err error) bool {
 	var ne net.Error
 	return errors.As(err, &ne) && ne.Timeout()
-}
-
-func classifyDial(err error) (Class, error) {
-	if notReady(err) {
-		return NotReady, nil
-	}
-	return Failed, err
-}
-
-func classifyHandshake(err error) (Class, error) {
-	if strings.Contains(err.Error(), "certificate required") {
-		return Configured, nil
-	}
-	if notReady(err) {
-		return NotReady, nil
-	}
-	return Failed, err
 }
 
 // notReady reports refused, unreachable, timed out or reset connections.
@@ -144,20 +157,27 @@ func notReady(err error) bool {
 		errors.Is(err, syscall.ENETUNREACH)
 }
 
+// ApplyError is a failed ApplyConfiguration. It carries the gRPC code only:
+// the remote message and details are never kept, since a peer may echo the
+// request, which holds the machine config.
+type ApplyError struct{ Code codes.Code }
+
+func (e *ApplyError) Error() string { return "apply configuration: grpc code " + e.Code.String() }
+
 // Apply sends a machine config (raw YAML) to a node in maintenance mode,
 // mode AUTO. The config is never logged or put in an error.
 func (c *Client) Apply(ctx context.Context, ip netip.Addr, config []byte) error {
 	cl, err := client.New(ctx, client.WithDefaultGRPCDialOptions(),
 		client.WithTLSConfig(insecureTLS()), client.WithEndpoints(c.addr(ip)))
 	if err != nil {
-		return fmt.Errorf("talos client: %w", err)
+		return errors.New("talos client: could not be created")
 	}
 	defer func() { _ = cl.Close() }()
 	_, err = cl.ApplyConfiguration(ctx, &machineapi.ApplyConfigurationRequest{
 		Data: config, Mode: machineapi.ApplyConfigurationRequest_AUTO,
 	})
 	if err != nil {
-		return fmt.Errorf("apply configuration: %w", err)
+		return &ApplyError{Code: status.Code(err)}
 	}
 	return nil
 }

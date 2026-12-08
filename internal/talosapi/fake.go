@@ -40,6 +40,8 @@ type Fake struct {
 	dropReply bool
 	// failApply makes the call fail before the config is taken.
 	failApply error
+	// echo makes a failed call repeat the request body in its message.
+	echo bool
 	// OnApply, when set, sees the config of each accepted call.
 	onApply func([]byte)
 }
@@ -105,6 +107,17 @@ func (f *Fake) isConfigured() bool {
 	return f.configured
 }
 
+// SetEcho makes failing calls repeat the request body in their message.
+func (f *Fake) SetEcho(v bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.echo = v
+}
+
+// Configured reports whether the node has taken a config (it now demands a
+// client certificate).
+func (f *Fake) Configured() bool { return f.isConfigured() }
+
 // SetConfigured switches the node between maintenance and configured.
 func (f *Fake) SetConfigured(v bool) {
 	f.mu.Lock()
@@ -152,9 +165,12 @@ func (f *Fake) Modes() []machineapi.ApplyConfigurationRequest_Mode {
 func (f *Fake) ApplyConfiguration(_ context.Context, req *machineapi.ApplyConfigurationRequest) (*machineapi.ApplyConfigurationResponse, error) {
 	f.mu.Lock()
 	if f.failApply != nil {
-		err := f.failApply
+		msg := f.failApply.Error()
+		if f.echo {
+			msg += " " + string(req.GetData())
+		}
 		f.mu.Unlock()
-		return nil, status.Error(codes.Unavailable, err.Error())
+		return nil, status.Error(codes.Unavailable, msg)
 	}
 	if f.configured {
 		f.mu.Unlock()
