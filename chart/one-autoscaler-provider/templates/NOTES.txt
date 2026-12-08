@@ -23,3 +23,10 @@ Per-VM bootstrap tokens are on (ttl {{ .Values.bootstrapToken.ttl }}): bind a Ro
 create on secrets to the ServiceAccount {{ .Release.Namespace }}/{{ include "oap.serviceAccountName" . }}. This chart ships no RBAC.
 A ValidatingAdmissionPolicy that fences those Secrets is strongly recommended (see the chart README).
 {{- end }}
+
+{{- if eq (include "oap.talosAPI" .) "true" }}
+
+The worker config is pushed to the Talos API of each new VM (workerConfigDelivery talos-api): bind a
+ClusterRole with nodes list to the ServiceAccount {{ .Release.Namespace }}/{{ include "oap.serviceAccountName" . }}
+(the provider refuses to start without it) and keep port 50000 of the pool VMs reachable from the provider pod.
+{{- end }}

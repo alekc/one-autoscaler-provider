@@ -44,7 +44,7 @@ jobs:
       - name: helm lint and template
         run: |
           for v in chart/ci-values.yaml chart/ci-values-mtls.yaml chart/ci-values-bootstrap.yaml \
-            chart/ci-values-csr.yaml; do
+            chart/ci-values-csr.yaml chart/ci-values-talosapi.yaml; do
             helm lint --strict chart/one-autoscaler-provider -f "$v"
             helm template one-autoscaler-provider chart/one-autoscaler-provider \
               -n one-autoscaler -f "$v" > /dev/null

@@ -51,6 +51,7 @@ spec:
             - --metrics-listen=:{{ .Values.ports.metrics }}
             - --auth-file=/etc/one-autoscaler/one/auth
             - --worker-config-file=/etc/one-autoscaler/worker/worker.yaml
+            - {{ printf "--worker-config-delivery=%s" (default "user-data" .Values.workerConfigDelivery) | quote }}
             {{- range $k, $v := .Values.args }}
             - {{ printf "--%s=%s" $k (include "oap.argValue" $v) | quote }}
             {{- end }}

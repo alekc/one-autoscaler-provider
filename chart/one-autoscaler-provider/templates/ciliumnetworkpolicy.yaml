@@ -72,5 +72,25 @@ spec:
             - port: {{ .port | quote }}
               protocol: TCP
     {{- end }}
+    {{- if eq (include "oap.talosAPI" $) "true" }}
+    {{- range .talosAPI }}
+    - toCIDR:
+        - {{ .cidr }}
+      toPorts:
+        - ports:
+            - port: {{ .port | quote }}
+              protocol: TCP
+    {{- end }}
+    {{- /* A reused IP may still belong to an old Node, which Cilium sees as
+         remote-node and not as a CIDR. */}}
+    - toEntities:
+        - remote-node
+      toPorts:
+        - ports:
+            {{- range $i, $p := (include "oap.talosPorts" $ | fromJsonArray) }}
+            - port: {{ $p | quote }}
+              protocol: TCP
+            {{- end }}
+    {{- end }}
 {{- end }}
 {{- end }}

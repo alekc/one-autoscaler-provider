@@ -54,9 +54,14 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if index .Values.args "csr-approve" }}true{{ else }}false{{ end }}
 {{- end }}
 
-{{/* "true" when the provider talks to the Kubernetes API: GC, tokens, CSRs. */}}
+{{/* "true" when the worker config is pushed to the Talos API. */}}
+{{- define "oap.talosAPI" -}}
+{{- if eq (default "user-data" .Values.workerConfigDelivery) "talos-api" }}true{{ else }}false{{ end }}
+{{- end }}
+
+{{/* "true" when the provider talks to the Kubernetes API: GC, tokens, CSRs, pushes. */}}
 {{- define "oap.kubeAPI" -}}
-{{- if or (eq (include "oap.nodeGC" .) "true") .Values.bootstrapToken.ttl (eq (include "oap.csrApprove" .) "true") }}true{{ else }}false{{ end }}
+{{- if or (eq (include "oap.nodeGC" .) "true") .Values.bootstrapToken.ttl (eq (include "oap.csrApprove" .) "true") (eq (include "oap.talosAPI" .) "true") }}true{{ else }}false{{ end }}
 {{- end }}
 
 {{/* "true" when any tls-* arg is set, so the gRPC port needs mTLS. */}}
@@ -70,6 +75,9 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- $tls := eq (include "oap.tls" .) "true" }}
 {{- if not (or .Values.networkPolicy.enabled $tls .Values.allowUnauthenticatedGRPC) }}
 {{- fail "the gRPC port can create and delete VMs: set networkPolicy.enabled, the tls-* args, or allowUnauthenticatedGRPC=true" }}
+{{- end }}
+{{- if and (eq (include "oap.talosAPI" .) "true") .Values.networkPolicy.enabled (not .Values.networkPolicy.talosAPI) }}
+{{- fail "workerConfigDelivery=talos-api with networkPolicy.enabled needs networkPolicy.talosAPI: the CIDRs of the pool VMs and port 50000, or the push is blocked" }}
 {{- end }}
 {{- $cc := .Values.clusterAutoscaler.cloudConfig }}
 {{- $ct := default dict $cc.tls }}
@@ -94,6 +102,13 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 - port: {{ . | toString | quote }}
   protocol: TCP
 {{- end }}
+{{- end }}
+
+{{/* The distinct talosAPI ports, as a JSON array. */}}
+{{- define "oap.talosPorts" -}}
+{{- $ports := list }}
+{{- range .Values.networkPolicy.talosAPI }}{{- $ports = append $ports (toString .port) }}{{- end }}
+{{- $ports | uniq | toJson }}
 {{- end }}
 
 {{/* An args value as text; whole numbers never in exponent form. */}}

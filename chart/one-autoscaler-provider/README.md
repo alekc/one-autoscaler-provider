@@ -29,10 +29,11 @@ value at `helm template` / `install` time.
 | `existingSecrets.one` | required | Secret with keys `endpoint` (XML-RPC URL, passed as `ONE_AUTOSCALER_XMLRPC_ENDPOINT`) and `auth` (`user:password`, mounted as the `--auth-file`) |
 | `existingSecrets.worker` | required | Secret with key `worker.yaml`, mounted as the `--worker-config-file` |
 | `args` | required keys below | provider flags without dashes, rendered as `--key=value`; `node-gc`, `csr-approve` and `release` are booleans |
+| `workerConfigDelivery` | `user-data` | `user-data` or `talos-api`: how a new VM gets its worker config (see below); rendered as `--worker-config-delivery`, which the schema refuses in `args` |
 | `allowUnauthenticatedGRPC` | `false` | allow plain gRPC with no NetworkPolicy (see below) |
 | `ports.grpc`, `ports.metrics` | `8086`, `8080` | container and Service ports |
 | `service.type` | `ClusterIP` | the only type the schema accepts |
-| `serviceAccount.create`, `.name`, `.annotations` | `true`, fullname, `{}` | the ServiceAccount; its token is mounted only when `args.node-gc` or `args.csr-approve` is true or `bootstrapToken.ttl` is set |
+| `serviceAccount.create`, `.name`, `.annotations` | `true`, fullname, `{}` | the ServiceAccount; its token is mounted only when `args.node-gc` or `args.csr-approve` is true, `bootstrapToken.ttl` is set or `workerConfigDelivery` is `talos-api` |
 | `bootstrapToken.ttl` | `""` | lifetime (whole minutes, `1m` to `55m`, so clock skew stays under a one-hour admission cap) of a per-VM bootstrap token; empty leaves the feature off and the flag unset (see below) |
 | `bootstrapToken.groups` | `""` | `auth-extra-groups` of those tokens, comma separated; empty keeps the provider default `system:bootstrappers:nodes` |
 | `deploymentAnnotations` | `{}` | annotations of the Deployment (`podAnnotations` is for the pods) |
@@ -48,6 +49,7 @@ value at `helm template` / `install` time.
 | `networkPolicy.dns.toHost` | `false` | also allow DNS to the `host` entity, for a node-local resolver on the host network |
 | `networkPolicy.dns.ports` | `["53"]` | DNS ports, allowed over UDP and TCP |
 | `networkPolicy.xmlrpc` | `[]`, at least one when enabled | `{cidr, port}` of the OpenNebula endpoint |
+| `networkPolicy.talosAPI` | `[]`, at least one when `talos-api` and enabled | `{cidr, port}` of the pool VMs' Talos API (port `50000`); also adds egress to the `remote-node` entity on those ports |
 | `clusterAutoscaler.cloudConfig.create` | `false` | render the cloud-config Secret |
 | `clusterAutoscaler.cloudConfig.name` | `cluster-autoscaler-cloud-config` | its name; key `cloud-config` |
 | `clusterAutoscaler.cloudConfig.grpcTimeout` | `5s` | `grpc_timeout` in it |
@@ -112,6 +114,19 @@ A ValidatingAdmissionPolicy on `certificatesigningrequests/approval` that
 lets only the provider's ServiceAccount approve those usernames, and the
 provider nothing else, enforces the split. `chart/ci-values-csr.yaml` shows
 the values.
+
+With `workerConfigDelivery: talos-api` the provider pushes the worker config
+to each new VM's Talos API on port 50000 instead of writing it to `USER_DATA`
+(see "Worker config delivery" in the root README). It then needs the
+Kubernetes API whatever else is on: the token is mounted, the policy allows
+egress to `kube-apiserver`, and you bind a ClusterRole with `nodes` `list` to
+the ServiceAccount (the provider exits at startup without it). With
+`networkPolicy.enabled` the render fails unless `networkPolicy.talosAPI` lists
+the CIDRs that cover the pool VMs, as `toCIDR` egress on their port. The same
+ports are also allowed to the `remote-node` entity, because an address reused
+before its old Node is collected is seen by Cilium as a node and not as a
+CIDR. `chart/ci-values-talosapi.yaml` shows the values, with documentation
+range addresses. Switch modes only with the pool at 0 and no VM on HOLD.
 
 The Secret volumes use `defaultMode: 288`, which is `0440` in decimal.
 

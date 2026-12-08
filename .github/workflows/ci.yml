@@ -77,7 +77,7 @@ jobs:
         shell: bash
         run: |
           for v in chart/ci-values.yaml chart/ci-values-mtls.yaml chart/ci-values-bootstrap.yaml \
-            chart/ci-values-csr.yaml; do
+            chart/ci-values-csr.yaml chart/ci-values-talosapi.yaml; do
             helm lint --strict chart/one-autoscaler-provider -f "$v"
             helm template one-autoscaler-provider chart/one-autoscaler-provider \
               -n one-autoscaler -f "$v" > /dev/null
@@ -109,6 +109,13 @@ jobs:
           helm template x "$c" -n ns -f chart/ci-values-mtls.yaml \
             --set clusterAutoscaler.cloudConfig.create=false \
             --set clusterAutoscaler.cloudConfig.tls.key= > /dev/null
+          # talos-api with the network policy on and no talosAPI egress
+          expect_fail -f chart/ci-values-talosapi.yaml --set networkPolicy.talosAPI=null
+          # talos-api alone gives the pod the API token and the egress to it
+          out=$(helm template x "$c" -n ns -f chart/ci-values-talosapi.yaml)
+          grep -q "automountServiceAccountToken: true" <<<"$out" || {
+            echo "talos-api must mount the ServiceAccount token"; exit 1; }
+          grep -q "remote-node" <<<"$out" || { echo "missing remote-node egress"; exit 1; }
           # create with the tls-* args but no cloudConfig.tls
           expect_fail -f chart/ci-values-mtls.yaml \
             --set clusterAutoscaler.cloudConfig.tls.cert= \

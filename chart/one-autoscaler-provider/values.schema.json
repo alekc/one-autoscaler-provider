@@ -46,7 +46,7 @@
       "propertyNames": {
         "pattern": "^[a-z][a-z0-9-]*$",
         "not": {
-          "enum": ["listen", "metrics-listen", "xmlrpc-endpoint", "auth-file", "worker-config-file", "bootstrap-token-ttl", "bootstrap-token-groups"]
+          "enum": ["listen", "metrics-listen", "xmlrpc-endpoint", "auth-file", "worker-config-file", "bootstrap-token-ttl", "bootstrap-token-groups", "worker-config-delivery"]
         }
       },
       "properties": {
@@ -56,6 +56,7 @@
       },
       "additionalProperties": { "type": ["string", "integer", "boolean"] }
     },
+    "workerConfigDelivery": { "type": "string", "enum": ["user-data", "talos-api"] },
     "allowUnauthenticatedGRPC": { "type": "boolean" },
     "ports": {
       "type": "object",
@@ -122,6 +123,21 @@
           }
         },
         "xmlrpc": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["cidr", "port"],
+            "properties": {
+              "cidr": {
+                "type": "string",
+                "pattern": "^([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}$|^[0-9a-fA-F:]+/[0-9]{1,3}$"
+              },
+              "port": { "$ref": "#/definitions/port" }
+            }
+          }
+        },
+        "talosAPI": {
           "type": "array",
           "items": {
             "type": "object",

@@ -21,3 +21,5 @@ annotations:
   artifacthub.io/changes: |
     - kind: added
       description: args.csr-approve turns on kubelet serving CSR approval for pool Nodes, with the ServiceAccount token and API server egress
+    - kind: added
+      description: workerConfigDelivery talos-api pushes the worker config to the Talos API instead of USER_DATA, with networkPolicy.talosAPI egress
