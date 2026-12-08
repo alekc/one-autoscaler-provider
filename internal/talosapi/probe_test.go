@@ -37,7 +37,7 @@ func tlsServer(t *testing.T, h2 bool) int {
 			}
 			go func() {
 				tc := tls.Server(c, tc)
-				_ = tc.Handshake()
+				_ = tc.HandshakeContext(context.Background())
 				time.Sleep(30 * time.Second)
 				_ = c.Close()
 			}()
