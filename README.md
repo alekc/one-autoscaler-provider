@@ -79,8 +79,9 @@ is ACTIVE and RUNNING and has no Node with provider id `one://<id>`, it:
    ALPN `h2` and no alert in the read window is taken as maintenance mode (a
    heuristic, not proof); anything else is `error` and is retried;
 3. only when the node answers in maintenance mode, mints the VM's bootstrap
-   token if `--bootstrap-token-ttl` is set (once per VM, again only when less
-   than the smaller of 5 minutes and half the TTL is left), patches the
+   token if `--bootstrap-token-ttl` is set (once per VM, again when less than
+   the larger of min(5 minutes, half the TTL) and two call timeouts plus the
+   apply timeout is left, so it outlives the checks), patches the
    worker config (`provider-id`, `cluster.token`), lists the Nodes again,
    reads the VM once more (running, same address, not being deleted) and
    calls `ApplyConfiguration` in mode `AUTO` with a 10 second timeout. The
@@ -118,8 +119,9 @@ same way once 3 more minutes have passed. This is an autonomous
 `--provision-error-window` ago (the creation time, not the start): an older
 VM without a Node, for example after a restart or a migration, gets one
 warning, is not probed again and is not counted as pending, but is still
-watched for its Node. The VM and the Nodes are read before the lock, then it
-takes the lock shared with delete requests. If that wait exceeds one second
+watched for its Node. The decision rests on reads of the VM and the Nodes
+taken just before the lock, with none under it. It takes the lock shared with
+delete requests. If that wait exceeds one second
 the verdict is dropped and decided again on the next tick; otherwise it
 rechecks membership, delete marks, the busy count and the age in memory and
 terminates. A VM this process already terminated, still listed and still
@@ -136,13 +138,16 @@ the node to join) exceeds `--provision-error-window`.
 Things to know:
 
 - The provider needs the Kubernetes API in this mode: `nodes` `list`. It exits
-  at startup naming that RBAC if the first Node list fails, and does nothing
-  on a tick whose Node list fails.
+  at startup naming that RBAC if the first Node list fails. A failed Node
+  list at the start of a tick stops the whole tick; a failed list in the
+  recheck before an apply or a terminate skips only that VM for the tick.
 - The push is encrypted but unauthenticated, because a new node's certificate
   is not known in advance. A host that answers on the VM's address during the
-  push window receives the worker config and a fresh bootstrap token, and
-  anyone reaching port 50000 first can configure the VM (it then never joins
-  and is terminated 3 minutes after the push timeout). A security group or
+  push window receives the worker config: with `--bootstrap-token-ttl=0`
+  that carries the shared `cluster.token` of the worker config, with a TTL
+  the fresh per-VM token. Anyone reaching port 50000 first can configure the
+  VM (it then never joins and is terminated 3 minutes after the push
+  timeout). A security group or
   firewall on port 50000 limits who can configure a node but does not
   authenticate the host; the provider does not close this.
 - Error text from the node's apid and from the Secret create is not logged
