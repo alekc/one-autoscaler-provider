@@ -132,7 +132,16 @@ func (m *Minter) Mint(ctx context.Context, vmID int) (Token, error) {
 			continue
 		}
 		if err != nil {
-			return Token{}, fmt.Errorf("create bootstrap token secret: %w", err)
+			// An API or admission message can echo the Secret, so only the
+			// status reason is kept.
+			if cerr := ctx.Err(); cerr != nil {
+				return Token{}, fmt.Errorf("create bootstrap token secret: %w", cerr)
+			}
+			reason := apierrors.ReasonForError(err)
+			if reason == "" {
+				reason = "request failed"
+			}
+			return Token{}, fmt.Errorf("create bootstrap token secret: %s", reason)
 		}
 		m.log.Info("bootstrap token minted", "token_id", id,
 			"expires", exp.Format(time.RFC3339), "vm", vmID)

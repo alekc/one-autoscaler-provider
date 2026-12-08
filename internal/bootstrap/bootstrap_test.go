@@ -188,3 +188,21 @@ func TestMintLogsNoSecret(t *testing.T) {
 		t.Error("String must be the id only")
 	}
 }
+
+func TestMintErrorDropsTheAPIMessage(t *testing.T) {
+	cs := fake.NewSimpleClientset()
+	cs.PrependReactor("create", "secrets",
+		func(a clienttesting.Action) (bool, runtime.Object, error) {
+			s := a.(clienttesting.CreateAction).GetObject().(*corev1.Secret)
+			return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"},
+				"x", errors.New("admission denied: "+string(s.Data["token-secret"])))
+		})
+	_, err := newMinter(cs, time.Hour, nil).Mint(context.Background(), 7)
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	sec := created(t, cs)[0].Data["token-secret"]
+	if strings.Contains(err.Error(), string(sec)) || strings.Contains(err.Error(), "admission") {
+		t.Fatalf("the API message leaked: %v", err)
+	}
+}
