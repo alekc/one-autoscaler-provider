@@ -8,13 +8,16 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"gopkg.in/yaml.v3"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/alekc/one-autoscaler-provider/internal/bootstrap"
 	"github.com/alekc/one-autoscaler-provider/internal/one"
@@ -66,6 +69,9 @@ type gateMaint struct {
 	probes  int
 	applies int
 	probed  chan struct{}
+	// afterProbe, when set, runs after each probe and before its answer is
+	// used: the window in which the VM can change under the pusher.
+	afterProbe func()
 }
 
 func (g *gateMaint) Probe(ctx context.Context, ip netip.Addr) (talosapi.Class, error) {
@@ -83,10 +89,17 @@ func (g *gateMaint) Probe(ctx context.Context, ip netip.Addr) (talosapi.Class, e
 		default:
 		}
 	}
-	if refuse {
-		return talosapi.NotReady, nil
+	class, err := talosapi.NotReady, error(nil)
+	if !refuse {
+		class, err = g.real.Probe(ctx, ip)
 	}
-	return g.real.Probe(ctx, ip)
+	g.mu.Lock()
+	hook := g.afterProbe
+	g.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return class, err
 }
 
 func (g *gateMaint) Apply(ctx context.Context, ip netip.Addr, cfg []byte) error {
@@ -121,9 +134,18 @@ type pushEnv struct {
 	nodes *nodeSet
 	cs    *fake.Clientset
 	logs  *lockedBuf
+	// hook runs at the start of every OpenNebula call; set it with setHook.
+	hook atomic.Pointer[func(op string) error]
 }
 
+func (pe *pushEnv) setHook(h func(op string) error) { pe.hook.Store(&h) }
+
 func newPushEnv(t *testing.T, configured bool) *pushEnv {
+	t.Helper()
+	return newPushEnvTTL(t, configured, 20*time.Minute)
+}
+
+func newPushEnvTTL(t *testing.T, configured bool, ttl time.Duration) *pushEnv {
 	t.Helper()
 	tf, err := talosapi.NewFake(configured)
 	if err != nil {
@@ -135,12 +157,18 @@ func newPushEnv(t *testing.T, configured bool) *pushEnv {
 		logs: &lockedBuf{},
 		gate: &gateMaint{real: &talosapi.Client{Port: tf.Port(), ProbeWait: 100 * time.Millisecond}},
 	}
-	minter := bootstrap.New(pe.cs.CoreV1().Secrets(bootstrap.Namespace), 20*time.Minute,
+	minter := bootstrap.New(pe.cs.CoreV1().Secrets(bootstrap.Namespace), ttl,
 		[]string{"system:bootstrappers:nodes"}, nil, nil)
 	pe.env = newEnvCfg(t, func(c *Config, f *one.Fake) {
 		c.Delivery, c.PushTimeout = DeliveryTalosAPI, 5*time.Minute
 		c.Maintenance, c.Nodes, c.Tokens = pe.gate, pe.nodes, minter
 		f.AutoRun, f.DefaultIP = true, loopback
+		f.Hook = func(_ context.Context, op string) error {
+			if h := pe.hook.Load(); h != nil {
+				return (*h)(op)
+			}
+			return nil
+		}
 	})
 	pe.s.log = slog.New(slog.NewTextHandler(pe.logs, nil))
 	return pe
@@ -367,7 +395,7 @@ func TestCertificateRequiredMeansConfiguredAndNoPush(t *testing.T) {
 	pe.create()
 	pe.tick()
 	pe.tick()
-	if len(pe.talos.Applies()) != 0 || pe.mints() != 0 {
+	if len(pe.talos.Applies()) != 0 || pe.gate.applies != 0 || pe.mints() != 0 {
 		t.Fatal("pushed to a configured node")
 	}
 	if pe.pushes("configured") != 1 || pe.gate.probes != 1 {
@@ -441,7 +469,7 @@ func TestRestartBeforeApplyRecoversTheSameVM(t *testing.T) {
 		t.Fatal(err)
 	}
 	s2.pushOnce(context.Background())
-	if got := len(pe.talos.Applies()); got != 1 {
+	if got := len(pe.talos.Applies()); got != 1 || pe.gate.applies != 1 {
 		t.Fatalf("%d applies after the restart, want 1", got)
 	}
 	if vms := pe.f.All(); len(vms) != 1 || vms[0].ID != id {
@@ -454,8 +482,9 @@ func TestRestartAfterAcceptBeforeAckDoesNotPushTwice(t *testing.T) {
 	id := pe.create()
 	pe.talos.SetDropReply(true)
 	pe.tick()
-	if len(pe.talos.Applies()) != 1 || pe.pushes("error") != 1 {
-		t.Fatalf("applies=%d errors=%d, want 1 and 1", len(pe.talos.Applies()), pe.pushes("error"))
+	if len(pe.talos.Applies()) != 1 || pe.pushes("error") != 1 || !pe.talos.Configured() {
+		t.Fatalf("applies=%d errors=%d configured=%v, want 1, 1 and an accepted config",
+			len(pe.talos.Applies()), pe.pushes("error"), pe.talos.Configured())
 	}
 	s2, err := New(pe.s.cfg, pe.f, testUID, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
@@ -466,8 +495,8 @@ func TestRestartAfterAcceptBeforeAckDoesNotPushTwice(t *testing.T) {
 		t.Fatal(err)
 	}
 	s2.pushOnce(context.Background())
-	if len(pe.talos.Applies()) != 1 {
-		t.Fatal("the restarted provider pushed a second time")
+	if len(pe.talos.Applies()) != 1 || pe.gate.applies != 1 {
+		t.Fatal("the restarted provider tried a second apply")
 	}
 	if got := testutil.ToFloat64(s2.m.ConfigPushes.WithLabelValues("configured")); got != 1 {
 		t.Fatalf("configured = %v, want 1", got)
@@ -477,18 +506,48 @@ func TestRestartAfterAcceptBeforeAckDoesNotPushTwice(t *testing.T) {
 	}
 	// The same process learns it on its next tick too.
 	pe.tick()
-	if len(pe.talos.Applies()) != 1 || pe.pushes("configured") != 1 {
-		t.Fatalf("applies=%d configured=%d", len(pe.talos.Applies()), pe.pushes("configured"))
+	if len(pe.talos.Applies()) != 1 || pe.gate.applies != 1 || pe.pushes("configured") != 1 {
+		t.Fatalf("applies=%d attempts=%d configured=%d",
+			len(pe.talos.Applies()), pe.gate.applies, pe.pushes("configured"))
 	}
 }
 
-func TestAddressChangeBetweenSnapshotAndPushSkips(t *testing.T) {
+func TestAddressChangeBetweenProbeAndApplyIsNotPushed(t *testing.T) {
 	pe := newPushEnv(t, false)
 	id := pe.create()
-	pe.f.SetIPs(id, netip.MustParseAddr("127.0.0.2"))
+	pe.gate.afterProbe = func() { pe.f.SetIPs(id, netip.MustParseAddr("127.0.0.2")) }
 	pe.tick()
-	if pe.gate.probes != 0 || len(pe.talos.Applies()) != 0 {
-		t.Fatal("probed or pushed to an address the VM no longer has")
+	if pe.gate.applies != 0 || len(pe.talos.Applies()) != 0 {
+		t.Fatal("pushed to an address the VM no longer has")
+	}
+}
+
+func TestDeleteBetweenProbeAndApplyIsNotPushed(t *testing.T) {
+	for name, keep := range map[string]bool{"vm still listed": true, "vm gone": false} {
+		t.Run(name, func(t *testing.T) {
+			pe := newPushEnv(t, false)
+			pe.f.KeepOnTerminate = keep
+			id := pe.create()
+			pe.gate.afterProbe = func() {
+				if err := pe.s.terminate(context.Background(), id); err != nil {
+					t.Error(err)
+				}
+			}
+			pe.tick()
+			if pe.gate.applies != 0 || len(pe.talos.Applies()) != 0 {
+				t.Fatal("pushed to a VM that was deleted after the probe")
+			}
+		})
+	}
+}
+
+func TestJoinBetweenProbeAndApplyIsNotPushed(t *testing.T) {
+	pe := newPushEnv(t, false)
+	id := pe.create()
+	pe.gate.afterProbe = func() { pe.nodes.join(id) }
+	pe.tick()
+	if pe.gate.applies != 0 {
+		t.Fatal("pushed to a VM that joined after the probe")
 	}
 }
 
@@ -561,6 +620,9 @@ func TestTimeoutTerminatesOnceAndLeavesAPlaceholder(t *testing.T) {
 	pe.tick()
 	if pe.f.Has(id) || pe.f.Count("terminate") != 1 {
 		t.Fatalf("VM present=%v terminates=%d", pe.f.Has(id), pe.f.Count("terminate"))
+	}
+	if g := testutil.ToFloat64(pe.s.m.ConfigPushPending); g != 0 {
+		t.Fatalf("pending gauge = %v after the timeout tick, want 0", g)
 	}
 	pe.s.mu.Lock()
 	var code string
@@ -718,5 +780,261 @@ func TestValidatePushSettings(t *testing.T) {
 	c = base()
 	if _, err := New(c, one.NewFake(testUID), testUID, nil, nil); err == nil {
 		t.Error("New accepted talos-api without a maintenance client")
+	}
+}
+
+// secondStart builds a provider that has just restarted: same config, same
+// OpenNebula, none of the push state, sharing the test's log buffer.
+func (pe *pushEnv) secondStart() *Server {
+	pe.t.Helper()
+	s2, err := New(pe.s.cfg, pe.f, testUID, slog.New(slog.NewTextHandler(pe.logs, nil)), nil)
+	if err != nil {
+		pe.t.Fatal(err)
+	}
+	s2.now = pe.s.now
+	if err := s2.Sync(context.Background()); err != nil {
+		pe.t.Fatal(err)
+	}
+	return s2
+}
+
+func TestOldUnjoinedVMAfterARestartIsNotTerminated(t *testing.T) {
+	pe := newPushEnv(t, false)
+	id := pe.create()
+	pe.f.SetStarted(id, pe.now.Add(-3*time.Hour))
+	pe.gate.refuse = 1 << 20
+	s2 := pe.secondStart()
+	for range 3 {
+		s2.pushOnce(context.Background())
+	}
+	if !pe.f.Has(id) || pe.f.Count("terminate") != 0 {
+		t.Fatal("a long-running VM without a Node was terminated")
+	}
+	s2.mu.Lock()
+	n := len(s2.failed)
+	s2.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d placeholders for a long-running VM", n)
+	}
+	if got := strings.Count(pe.logs.String(), "older than the provision error window"); got != 1 {
+		t.Fatalf("%d warnings, want exactly 1:\n%s", got, pe.logs.String())
+	}
+}
+
+func TestOldSettledVMAfterARestartIsNotTerminated(t *testing.T) {
+	pe := newPushEnv(t, true)
+	id := pe.create()
+	pe.f.SetStarted(id, pe.now.Add(-3*time.Hour))
+	s2 := pe.secondStart()
+	s2.pushOnce(context.Background())
+	s2.pushOnce(context.Background())
+	if !pe.f.Has(id) || pe.f.Count("terminate") != 0 {
+		t.Fatal("a long-running configured VM without a Node was terminated")
+	}
+}
+
+func TestRunningVMWithoutAnAddressTimesOut(t *testing.T) {
+	pe := newPushEnv(t, false)
+	id := pe.create()
+	pe.f.SetIPs(id)
+	pe.sync()
+	pe.tick()
+	pe.tick()
+	if !pe.f.Has(id) || pe.f.Count("terminate") != 0 {
+		t.Fatal("terminated before the push timeout")
+	}
+	if g := testutil.ToFloat64(pe.s.m.ConfigPushPending); g != 1 {
+		t.Fatalf("pending gauge = %v, want the address-less VM counted", g)
+	}
+	if got := strings.Count(pe.logs.String(), "no IPv4 address"); got != 1 {
+		t.Fatalf("%d no-address warnings, want 1", got)
+	}
+	pe.f.SetStarted(id, pe.now.Add(-6*time.Minute))
+	pe.tick()
+	if pe.f.Has(id) || pe.f.Count("terminate") != 1 || pe.gate.probes != 0 {
+		t.Fatalf("present=%v terminates=%d probes=%d", pe.f.Has(id),
+			pe.f.Count("terminate"), pe.gate.probes)
+	}
+}
+
+func TestZeroStartTimeFallsBackToCreated(t *testing.T) {
+	pe := newPushEnv(t, false)
+	id := pe.create()
+	pe.gate.refuse = 1 << 20
+	pe.f.SetStarted(id, time.Time{})
+	pe.f.SetCreated(id, pe.now)
+	pe.tick()
+	if !pe.f.Has(id) {
+		t.Fatal("terminated a fresh VM")
+	}
+	pe.f.SetCreated(id, pe.now.Add(-6*time.Minute))
+	pe.tick()
+	if pe.f.Has(id) || pe.f.Count("terminate") != 1 {
+		t.Fatalf("present=%v terminates=%d, want the VM timed out on its creation time",
+			pe.f.Has(id), pe.f.Count("terminate"))
+	}
+	if !strings.Contains(pe.logs.String(), "no start time") {
+		t.Fatalf("no warning for the missing start time:\n%s", pe.logs.String())
+	}
+}
+
+func TestOneNodeListPerTickAndOldestFirst(t *testing.T) {
+	pe := newPushEnv(t, false)
+	pe.gate.refuse = 1 << 20
+	a, b, c := pe.create(), pe.create(), pe.create()
+	pe.f.SetStarted(a, pe.now.Add(-time.Minute))
+	pe.f.SetStarted(b, pe.now.Add(-3*time.Minute))
+	pe.f.SetStarted(c, pe.now.Add(-2*time.Minute))
+	pe.sync()
+	cands, _ := pe.s.pushCandidates()
+	if len(cands) != 3 || cands[0].ID != b || cands[1].ID != c || cands[2].ID != a {
+		t.Fatalf("order %v, want %d %d %d", cands, b, c, a)
+	}
+	pe.nodes.mu.Lock()
+	before := pe.nodes.calls
+	pe.nodes.mu.Unlock()
+	pe.tick()
+	pe.nodes.mu.Lock()
+	got := pe.nodes.calls - before
+	pe.nodes.mu.Unlock()
+	if got != 1 || pe.gate.probes != 3 {
+		t.Fatalf("%d Node lists and %d probes, want 1 and 3", got, pe.gate.probes)
+	}
+}
+
+func TestNoSecondPlaceholderAfterTheDeleteMarkExpires(t *testing.T) {
+	pe := newPushEnv(t, false)
+	pe.s.cfg.ProvisionErrorWindow = 30 * time.Minute
+	pe.f.KeepOnTerminate = true // an acked terminate, the VM stays listed
+	id := pe.timedOutVM()
+	pe.tick()
+	pe.now = pe.now.Add(deletingBound + time.Minute)
+	pe.sync()
+	pe.tick()
+	pe.s.mu.Lock()
+	n := len(pe.s.failed)
+	pe.s.mu.Unlock()
+	if n != 1 || pe.pushes("timeout") != 1 {
+		t.Fatalf("placeholders=%d timeouts=%d, want 1 and 1", n, pe.pushes("timeout"))
+	}
+	if pe.f.Count("terminate") != 2 || !pe.f.Has(id) {
+		t.Fatalf("terminates=%d, want the VM retried once", pe.f.Count("terminate"))
+	}
+}
+
+func TestShortLivedTokenIsReusedAcrossFailedApplies(t *testing.T) {
+	pe := newPushEnvTTL(t, false, time.Minute)
+	pe.create()
+	pe.talos.SetFailApply(errors.New("boom"))
+	for range 3 {
+		pe.tick()
+	}
+	if pe.pushes("error") != 3 || pe.mints() != 1 {
+		t.Fatalf("errors=%d mints=%d, want 3 and 1 with a 1 minute TTL",
+			pe.pushes("error"), pe.mints())
+	}
+}
+
+func TestRemoteApplyMessageAndTokenNeverReachTheLogs(t *testing.T) {
+	pe := newPushEnv(t, false)
+	pe.create()
+	pe.talos.SetEcho(true)
+	pe.talos.SetFailApply(errors.New("SENTINEL-remote-detail"))
+	pe.tick()
+	logs := pe.logs.String()
+	if !strings.Contains(logs, "config push failed") {
+		t.Fatalf("no failure logged:\n%s", logs)
+	}
+	l, _ := pe.cs.CoreV1().Secrets(bootstrap.Namespace).List(context.Background(), listAll)
+	secret := string(l.Items[0].Data["token-secret"])
+	for _, bad := range []string{"SENTINEL", secret, "rotate-server-certificates", "kubelet"} {
+		if strings.Contains(logs, bad) {
+			t.Fatalf("logs contain %q:\n%s", bad, logs)
+		}
+	}
+	if !strings.Contains(logs, "grpc code") {
+		t.Fatalf("the status code is not logged:\n%s", logs)
+	}
+}
+
+func TestSecretCreateErrorMessageNeverReachesTheLogs(t *testing.T) {
+	pe := newPushEnv(t, false)
+	pe.cs.PrependReactor("create", "secrets",
+		func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, errors.New("SENTINEL-secret-detail")
+		})
+	pe.create()
+	pe.tick()
+	if pe.pushes("error") != 1 || strings.Contains(pe.logs.String(), "SENTINEL") {
+		t.Fatalf("errors=%d logs:\n%s", pe.pushes("error"), pe.logs.String())
+	}
+}
+
+// deleteVM drives the real NodeGroupDeleteNodes for one VM.
+func (pe *pushEnv) deleteVM(id int) error {
+	return pe.deleteNodes(node(instanceID(id), "n"))
+}
+
+func TestDeleteNodesAndTimeoutTerminateOnce(t *testing.T) {
+	for _, deleteFirst := range []bool{true, false} {
+		name := "timeout first"
+		if deleteFirst {
+			name = "delete first"
+		}
+		t.Run(name, func(t *testing.T) {
+			pe := newPushEnv(t, false)
+			pe.f.KeepOnTerminate = true
+			id := pe.timedOutVM()
+			var terminates atomic.Int32
+			reached := make(chan struct{})
+			release := make(chan struct{})
+			pe.setHook(func(op string) error {
+				if op != "terminate" {
+					return nil
+				}
+				if terminates.Add(1) == 1 {
+					close(reached)
+					<-release
+				}
+				return nil
+			})
+			first := func() {
+				if deleteFirst {
+					if err := pe.deleteVM(id); err != nil {
+						t.Error(err)
+					}
+				} else {
+					pe.tick()
+				}
+			}
+			second := func() {
+				if deleteFirst {
+					pe.tick()
+				} else if err := pe.deleteVM(id); err != nil {
+					t.Error(err)
+				}
+			}
+			var wg sync.WaitGroup
+			wg.Add(1)
+			go func() { defer wg.Done(); first() }()
+			<-reached // the first caller is inside its terminate, holding mutMu
+			wg.Add(1)
+			go func() { defer wg.Done(); second() }()
+			close(release)
+			wg.Wait()
+			if n := terminates.Load(); n != 1 {
+				t.Fatalf("%d terminates, want 1", n)
+			}
+			pe.s.mu.Lock()
+			n := len(pe.s.failed)
+			pe.s.mu.Unlock()
+			want := 0
+			if !deleteFirst {
+				want = 1 // the timeout won: its placeholder stands
+			}
+			if n != want {
+				t.Fatalf("%d placeholders, want %d", n, want)
+			}
+		})
 	}
 }

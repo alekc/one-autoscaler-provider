@@ -86,9 +86,8 @@ type Server struct {
 	misses map[int]int
 
 	// pushMu guards the per-VM push state (push.go).
-	pushMu  sync.Mutex
-	pushes  map[int]*pushVM
-	pushing map[int]bool
+	pushMu sync.Mutex
+	pushes map[int]*pushVM
 }
 
 // New builds a server. uid is the OpenNebula user the client runs as.
@@ -109,7 +108,7 @@ func New(cfg Config, client one.Client, uid int, log *slog.Logger, m *Metrics) (
 		cfg: cfg, one: client, uid: uid, log: log, m: m, now: time.Now,
 		snapshot: map[int]one.VM{}, local: map[int]one.VM{},
 		deleting: map[int]time.Time{}, misses: map[int]int{},
-		pushes: map[int]*pushVM{}, pushing: map[int]bool{},
+		pushes:     map[int]*pushVM{},
 		refreshSem: make(chan struct{}, 1), wake: make(chan struct{}, 1),
 		// Seeded from the clock so a restart does not reuse placeholder ids.
 		failedSeq: int(time.Now().Unix() % 1_000_000_000),
