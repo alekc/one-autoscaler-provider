@@ -4,6 +4,28 @@
 
 ### Added
 
+- `--worker-config-delivery=talos-api` (chart `workerConfigDelivery`): a new
+  VM gets no `USER_DATA`, and once it runs the provider pushes the worker
+  config to its Talos maintenance API on port 50000, as `talosctl apply-config
+  --insecure` does. The bootstrap token is minted only when the node answers.
+  A node that already demands a client certificate is left alone. The
+  default stays `user-data`.
+- `--config-push-timeout` (default `5m`, counted from the OpenNebula start
+  time of the VM): a VM that got no config by then is terminated and replaced
+  by a `one-config-push-failed` provision. The sum with `--placement-timeout`
+  and a 3 minute join allowance must fit in `--provision-error-window`.
+- Metrics `one_autoscaler_config_pushes_total{result}` and
+  `one_autoscaler_config_push_pending`.
+- The `probe-talos <ip>` subcommand: one read only handshake that prints
+  `maintenance`, `configured`, `not_ready` or an error.
+- Chart `networkPolicy.talosAPI` (egress to the pool VMs and to the
+  `remote-node` entity) and `chart/ci-values-talosapi.yaml`. With `talos-api`
+  the chart mounts the ServiceAccount token and allows `kube-apiserver`
+  egress, and refuses a network policy with no `talosAPI` entries.
+- README section on worker config delivery: why `USER_DATA` keeps secrets in
+  OpenNebula, and the residual that the push is encrypted but not
+  authenticated.
+
 - An INFO log line, `vm terminate sent` with the VM `id` and `name`, for each
   `terminate-hard` a delete request sends.
 - Chart value `clusterAutoscaler.cloudConfig.tls` (`cert`, `key`, `cacert`).
@@ -16,6 +38,8 @@
 
 ### Changed
 
+- The startup in `talos-api` mode needs the Node list RBAC and exits naming it
+  when the first list fails.
 - The Go toolchain is pinned to go1.26.11 in both modules, and the image
   builder is pinned to that version by digest.
 - The chart no longer refuses `clusterAutoscaler.cloudConfig.create` with the

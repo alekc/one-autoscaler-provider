@@ -30,6 +30,10 @@ patcher can handle) and read once. Without per-VM tokens it must carry a
 non-empty `cluster.token`, shared by every VM: to rotate it, change the file
 and restart the process.
 
+With `--worker-config-delivery=talos-api` steps 2 and 3 do not happen at
+allocation: the VM gets a CONTEXT with `NETWORK` and `SET_HOSTNAME` only, and
+the config is pushed later (see Worker config delivery).
+
 With `--release=false` step 4 is skipped: the VM stays on HOLD with its
 CONTEXT written, so it can be inspected before anything boots. It still
 counts as a `creating` instance, so after `--placement-timeout` it is
@@ -40,6 +44,86 @@ If any step after the allocation fails the VM is terminated with
 both cases the request does not disappear: it stays in the target size as a
 failed provision (see below), so cluster-autoscaler sees the error and backs
 the group off instead of asking again on every loop.
+
+## Worker config delivery
+
+`--worker-config-delivery` picks how a new VM gets its Talos worker config.
+
+- `user-data` (the default, as in 0.4.0 and before): the config goes into the
+  VM's `USER_DATA`, written while the VM is on HOLD.
+- `talos-api` (recommended): the VM is created with no `USER_DATA` key. Once it
+  is running, the provider sends the config to its Talos maintenance API on
+  port 50000, the way `talosctl apply-config --insecure` does.
+
+Why not `USER_DATA`: OpenNebula keeps the CONTEXT of a VM after it is DONE, and
+the accounting history keeps the copy made at deploy time. Neither can be
+cleared by the provider, so every worker config written there, bootstrap token
+and cluster secret included, stays in OpenNebula for good. With `talos-api` a
+new VM never carries the config in OpenNebula. Records of VMs created in
+`user-data` mode are not changed by switching; only rotating the secrets in the
+config closes that.
+
+How a push works. A pusher runs every 10 seconds, separate from the worker and
+holding no lock while it talks to the network. For each member VM that is
+ACTIVE and RUNNING and has no Node with provider id `one://<id>`, it:
+
+1. re-reads the VM from OpenNebula (still running, same first IPv4 address,
+   not sent `terminate-hard`) and lists the Nodes again;
+2. opens a TLS connection to `<ip>:50000` without checking the server
+   certificate, as `talosctl --insecure` does, and classifies the answer:
+   refused, timeout or reset is `not_ready` and is retried on the next tick; a
+   TLS "certificate required" alert means the node already has a config
+   (`configured`) and is never pushed to again; anything else is `error` and is
+   retried;
+3. only when the node answers in maintenance mode, mints the VM's bootstrap
+   token (once per VM, again only when under 5 minutes of its lifetime are
+   left), patches the worker config (`provider-id`, `cluster.token`) and calls
+   `ApplyConfiguration` in mode `AUTO` with a 10 second timeout.
+
+A reply lost after the node accepted the config is resolved by the next
+probe, which sees `configured`. A restarted provider probes every running VM
+without a Node the same way, so it pushes only to VMs still in maintenance
+mode, and no second VM is created for one whose push was interrupted. The
+Allocate-to-Release window keeps its 0.4.0 behaviour (see Availability).
+`probe-talos <ip>` runs the probe alone, read only, and prints the class. It
+works in the distroless image through
+`kubectl exec <pod> -- /one-autoscaler-provider probe-talos <ip>`.
+
+The push timeout, `--config-push-timeout` (default `5m`), counts from the
+OpenNebula history start time (RSTIME) of the VM, so a restart does not reset
+it. A VM that has no Node, is not known to be configured and got no config
+by then is terminated with `terminate-hard` and replaced in the target by a
+failed provision (`one-config-push-failed`), so cluster-autoscaler retries
+instead of waiting out `--provision-error-window`. This is an autonomous
+`terminate-hard` path: it runs under the same lock as delete requests, only
+on a tick with a successful Node list, and re-reads the VM, the Nodes and the
+delete marks first. The log line is INFO, `worker config push timed out, vm
+terminated`, with the VM id and name. Startup refuses a configuration where
+`--placement-timeout` + `--config-push-timeout` + 3 minutes (the allowance for
+the node to join) exceeds `--provision-error-window`.
+
+Things to know:
+
+- The provider needs the Kubernetes API in this mode: `nodes` `list`. It exits
+  at startup naming that RBAC if the first Node list fails, and does nothing
+  on a tick whose Node list fails.
+- The push is encrypted but unauthenticated, because a new node's certificate
+  is not known in advance. A host that answers on the VM's address during the
+  push window receives the worker config and a fresh bootstrap token, and
+  anyone reaching port 50000 first can configure the VM (it then never joins
+  and is terminated by the push timeout). Restricting port 50000 on the pool
+  network is the way to close this; the provider does not.
+- The "an allocation is in progress" check is global: while any VM is being
+  allocated or rolled back, no push or push timeout runs.
+- Port 50000 of the pool VMs is needed from the provider pod only before the
+  node joins; once configured, a node demands a client certificate the
+  provider does not have.
+- Switching mode with VMs present: scale the pool to 0 with no VM on HOLD
+  first. Going back to `user-data` writes secrets into OpenNebula again.
+- Metrics: `one_autoscaler_config_pushes_total{result}` with `ok`,
+  `not_ready`, `configured`, `error` and `timeout`, and the gauge
+  `one_autoscaler_config_push_pending`. Neither the config nor the token is
+  logged; `worker config pushed` carries the id, name and address.
 
 ## Failed provisions
 
@@ -139,6 +223,8 @@ missing.
 | `--vnet-id` | required | reservation virtual network of the NIC |
 | `--vm-group-id`, `--vm-group-role` | none | optional VM group, set together |
 | `--worker-config-file` | required | Talos worker machine config (read once) |
+| `--worker-config-delivery` | `user-data` | how a new VM gets its worker config: `user-data` or `talos-api` (see Worker config delivery) |
+| `--config-push-timeout` | `5m` | `talos-api`: time after a VM starts before one without its config is terminated; with `--placement-timeout` and 3 minutes it must fit in `--provision-error-window` |
 | `--release` | `true` | release each new VM from HOLD after its CONTEXT update; `false` leaves it on HOLD (see below) |
 | `--placement-timeout` | `5m` | PENDING or HOLD time before a VM is reported failed |
 | `--provision-error-window` | `15m` | age up to which a failure state, or PENDING/HOLD past the placement timeout, counts as a failed provision; keep it equal to cluster-autoscaler's `--max-node-provision-time` and above `--placement-timeout` |
@@ -522,7 +608,9 @@ A VM left on HOLD without user data, because the process died between the
 allocation and the context update, is also rediscovered and counted. It is
 reported as creating until it is older than `--placement-timeout`, then as
 failed (`one-stuck-on-hold`), which makes cluster-autoscaler delete it. The
-new process never fills in its user data or releases it.
+new process never fills in its user data or releases it. With `talos-api`
+the same VM has no user data by design, and the new process never releases it
+either; the push, which only targets running VMs, does not touch it.
 A HOLD VM already older than `--provision-error-window`, for example after a
 long outage, is no longer flagged: it is reported as creating without error
 info. Delete it by hand if it is still listed after cluster-autoscaler's
@@ -537,6 +625,9 @@ provision rolls the in-flight VM back, and cluster-autoscaler asks again.
   than `--provision-error-window`, and cluster-autoscaler then deletes it. An
   older one is reported as creating without error info; delete it by hand if
   it is still listed after `--max-node-provision-time`.
+- The push to a Talos node was verified against a fake maintenance server and
+  the Talos 1.13 sources only, not against a real node, and the Cilium egress
+  rules were only rendered.
 - The OpenNebula calls were verified against a fake and the goca and OpenNebula
   7.0.1 sources only. Not exercised live: CONTEXT merge on a HOLD VM, resolving
   the user id with `one.user.info(-1)`, the kubelet registering with the
