@@ -343,6 +343,11 @@ func (s *Server) pushOne(ctx context.Context, c one.VM) bool {
 	}
 	switch {
 	case class == talosapi.Configured:
+		// The VM may have moved or restarted during the probe: settle only
+		// one that is still the same, else stay eligible for the next tick.
+		if cur, ok := s.liveVM(ctx, v.ID, ip); !ok || !cur.Started.Equal(v.Started) {
+			return true
+		}
 		s.m.ConfigPushes.WithLabelValues(pushConfigured).Inc()
 		s.markSettled(v.ID)
 	case s.pastStart(v, s.cfg.PushTimeout):
@@ -380,7 +385,9 @@ func (s *Server) token(ctx context.Context, id int) (string, error) {
 	s.pushMu.Lock()
 	tok, exp, margin := st.token, st.tokenExp, st.tokenMargin
 	s.pushMu.Unlock()
-	if tok != "" && exp.Sub(s.now()) >= margin {
+	// It must also outlive the pre-apply reads and the apply itself.
+	need := max(margin, 2*s.cfg.CallTimeout+applyTimeout)
+	if tok != "" && exp.Sub(s.now()) >= need {
 		return tok, nil
 	}
 	cctx, cancel := context.WithTimeout(ctx, s.cfg.CallTimeout)

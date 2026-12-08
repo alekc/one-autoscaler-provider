@@ -990,6 +990,58 @@ func TestListedVMThatLeavesRunningCountsAgainOncePlaceholderIsGone(t *testing.T)
 	}
 }
 
+func TestDeleteMarkDoesNotHideAListedVMOncePlaceholderIsGone(t *testing.T) {
+	pe := newPushEnv(t, false)
+	pe.f.KeepOnTerminate = true // acked, not carried out
+	id := pe.timedOutVM()
+	pe.tick()
+	if n, p := pe.target1(); n != 1 || p != 1 {
+		t.Fatalf("target=%d placeholders=%d, want 1 and 1", n, p)
+	}
+	pe.s.mu.Lock()
+	_, marked := pe.s.deleting[id]
+	pe.s.failed = nil // cluster-autoscaler deleted the placeholder
+	pe.s.mu.Unlock()
+	if !marked {
+		t.Fatal("no delete mark: the test does not cover the 10 minute window")
+	}
+	if n, _ := pe.target1(); n != 1 {
+		t.Fatalf("target = %d inside the delete-mark window, want the VM counted", n)
+	}
+}
+
+func TestConfiguredProbeOfAVMThatMovedDoesNotSettle(t *testing.T) {
+	pe := newPushEnv(t, true)
+	id := pe.create()
+	pe.gate.afterProbe = func() { pe.f.SetIPs(id, netip.MustParseAddr("127.0.0.2")) }
+	pe.tick()
+	pe.s.pushMu.Lock()
+	settled := pe.s.pushes[id] != nil && pe.s.pushes[id].settled
+	pe.s.pushMu.Unlock()
+	if settled || pe.pushes("configured") != 0 {
+		t.Fatalf("settled=%v configured=%d for a VM whose address moved", settled,
+			pe.pushes("configured"))
+	}
+	pe.gate.afterProbe = nil
+	pe.f.SetIPs(id, loopback)
+	pe.tick()
+	if pe.pushes("configured") != 1 {
+		t.Fatalf("configured = %d on the next tick, want 1", pe.pushes("configured"))
+	}
+}
+
+func TestCachedTokenMustOutliveTheChecksAndTheApply(t *testing.T) {
+	pe := newPushEnvTTL(t, false, time.Minute)
+	pe.s.cfg.CallTimeout = 30 * time.Second // 2*30s + 10s apply > the 1m TTL
+	pe.create()
+	pe.talos.SetFailApply(errors.New("boom"))
+	pe.tick()
+	pe.tick()
+	if pe.mints() != 2 {
+		t.Fatalf("mints = %d, want a fresh token for each attempt", pe.mints())
+	}
+}
+
 func TestShortLivedTokenIsReusedUntilHalfItsTTL(t *testing.T) {
 	pe := newPushEnvTTL(t, false, time.Minute)
 	pe.create()
@@ -1061,12 +1113,15 @@ func TestWaitingTooLongForTheLockDropsTheTimeoutVerdict(t *testing.T) {
 	parked := make(chan struct{}, 2)
 	pe.s.beforeMut = func() { parked <- struct{}{} }
 	pe.s.mutMu.Lock() // a DeleteNodes that runs long
+	var unlock sync.Once
+	releaseLock := func() { unlock.Do(pe.s.mutMu.Unlock) }
 	done := make(chan struct{})
+	t.Cleanup(func() { releaseLock(); <-done })
 	go func() { pe.tick(); close(done) }()
 	waitFor(t, parked, "the timeout at its pre-lock checkpoint")
 	time.Sleep(4 * pe.s.lockWait)
 	pe.nodes.join(id) // the Node appears while it waits
-	pe.s.mutMu.Unlock()
+	releaseLock()
 	waitFor(t, done, "the tick")
 	pe.s.mu.Lock()
 	n := len(pe.s.failed)
@@ -1208,6 +1263,11 @@ func TestDeleteNodesAndTimeoutTerminateOnce(t *testing.T) {
 			var terminates atomic.Int32
 			reached := make(chan struct{})
 			release := make(chan struct{})
+			var wg sync.WaitGroup
+			var once sync.Once
+			closeRelease := func() { once.Do(func() { close(release) }) }
+			// A failed wait must not leave the workers blocked or mutMu held.
+			t.Cleanup(func() { closeRelease(); wg.Wait() })
 			pe.setHook(func(op string) error {
 				if op != "terminate" {
 					return nil
@@ -1236,7 +1296,6 @@ func TestDeleteNodesAndTimeoutTerminateOnce(t *testing.T) {
 			}
 			parked := make(chan struct{}, 4)
 			pe.s.beforeMut = func() { parked <- struct{}{} }
-			var wg sync.WaitGroup
 			wg.Add(1)
 			go func() { defer wg.Done(); first() }()
 			waitFor(t, parked, "the first path at its pre-lock checkpoint")
@@ -1244,7 +1303,7 @@ func TestDeleteNodesAndTimeoutTerminateOnce(t *testing.T) {
 			wg.Add(1)
 			go func() { defer wg.Done(); second() }()
 			waitFor(t, parked, "the second path at its pre-lock checkpoint")
-			close(release)
+			closeRelease()
 			wg.Wait()
 			if n := terminates.Load(); n != 1 {
 				t.Fatalf("%d terminates, want 1", n)

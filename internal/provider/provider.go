@@ -224,7 +224,14 @@ func (s *Server) targetLocked() int {
 	now := s.now()
 	n := s.queued + s.inflight + len(s.failed)
 	for _, v := range s.membersLocked() {
-		if s.liveLocked(v, now) && !s.stoodForLocked(v.ID) {
+		if _, timedOut := s.expired[v.ID]; timedOut {
+			// The delete mark only hides it while its placeholder stands.
+			if !s.stoodForLocked(v.ID) && !v.Terminating() {
+				n++
+			}
+			continue
+		}
+		if s.liveLocked(v, now) {
 			n++
 		}
 	}
