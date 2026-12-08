@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -131,6 +132,24 @@ func run(addr string, opts options) error {
 	return serve.GRPC(ctx, lis, srv, nil)
 }
 
+// writeAtomic writes path through a temp file in the same directory and a
+// rename, so a reader never sees a partial file.
+func writeAtomic(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".push-*")
+	if err != nil {
+		return err
+	}
+	_, werr := tmp.Write(data)
+	if cerr := tmp.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		_ = os.Remove(tmp.Name())
+		return werr
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
 // startTalos starts a fake apid on loopback and switches cfg to delivery by
 // push. Each config taken is written to pushLog.
 func startTalos(f *one.Fake, cfg *provider.Config, pushLog string) (*talosapi.Fake, error) {
@@ -139,7 +158,7 @@ func startTalos(f *one.Fake, cfg *provider.Config, pushLog string) (*talosapi.Fa
 		return nil, err
 	}
 	if pushLog != "" {
-		tf.OnApply(func(data []byte) { _ = os.WriteFile(pushLog, data, 0o600) })
+		tf.OnApply(func(data []byte) { _ = writeAtomic(pushLog, data) })
 	}
 	f.DefaultIP = netip.MustParseAddr("127.0.0.1")
 	cfg.Delivery, cfg.PushTimeout = provider.DeliveryTalosAPI, 5*time.Minute

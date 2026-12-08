@@ -61,9 +61,20 @@ func TestContractConfigPush(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	found := false
 	for _, in := range insts {
-		if in.Id == created && in.Status != nil && in.Status.ErrorInfo != nil {
+		if in.Id != created {
+			continue
+		}
+		found = true
+		if in.Status == nil {
+			t.Fatal("created VM has no status")
+		}
+		if in.Status.ErrorInfo != nil {
 			t.Fatalf("created VM has error info: %+v", in.Status.ErrorInfo)
 		}
+	}
+	if !found {
+		t.Fatalf("created VM %s is missing from the final node list", created)
 	}
 }
