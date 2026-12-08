@@ -280,7 +280,7 @@ missing.
 | `--node-gc` | `false` | delete pool Nodes whose VM is gone (see Node GC) |
 | `--node-gc-notready` | `10m` | how long a Node's Ready condition must be non-True before Node GC may delete it |
 | `--csr-approve` | `false` | approve kubelet serving CSRs of pool Nodes whose IP SANs are their VM's NIC addresses (see Kubelet serving CSRs) |
-| `--bootstrap-token-ttl` | `0` | lifetime of a per-VM bootstrap token, from `1m` to `55m` (headroom for clock skew under an admission policy capping expiry at one hour); `0` turns minting off (see Bootstrap tokens) |
+| `--bootstrap-token-ttl` | `0` | lifetime of a per-VM bootstrap token, from `1m` to `55m` (headroom for clock skew under an admission policy capping expiry at one hour); with `talos-api` the floor is also 2 x (2 x `--call-timeout` + 10s), 140s at the default; `0` turns minting off (see Bootstrap tokens) |
 | `--bootstrap-token-groups` | `system:bootstrappers:nodes` | `auth-extra-groups` of each token, comma separated; every item must match `^system:bootstrappers:[a-z0-9:-]{0,255}[a-z0-9]$` |
 
 With mTLS configured the server requires and verifies client certificates. The

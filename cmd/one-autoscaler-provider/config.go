@@ -257,10 +257,10 @@ func validateBootstrap(s *settings, groups string, workerCfg []byte) []error {
 			"--bootstrap-token-ttl %s must be 0 or between %s and %s", ttl, minTokenTTL, maxTokenTTL))
 	}
 	if ttl != 0 && s.Group.Delivery == provider.DeliveryTalosAPI {
-		if min := provider.MinPushTokenTTL(s.Group.CallTimeout); ttl < min {
+		if floor := provider.MinPushTokenTTL(s.Group.CallTimeout); ttl < floor {
 			errs = append(errs, fmt.Errorf(
 				"--bootstrap-token-ttl %s is too short for --call-timeout %s with talos-api: "+
-					"at least %s is needed", ttl, s.Group.CallTimeout, min))
+					"at least %s is needed", ttl, s.Group.CallTimeout, floor))
 		}
 	}
 	for _, g := range strings.Split(groups, ",") {

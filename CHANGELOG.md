@@ -9,7 +9,8 @@
   config to its Talos maintenance API on port 50000, as `talosctl apply-config
   --insecure` does. A node that completes the handshake with ALPN `h2` and
   sends no alert is taken as in maintenance mode, and the bootstrap token
-  (optional, `--bootstrap-token-ttl`) is minted only then. A node that
+  (optional, `--bootstrap-token-ttl`, at least 2 x (2 x `--call-timeout` +
+  10s) in this mode) is minted only then. A node that
   already demands a client certificate is left alone. IPv4 only. The default
   stays `user-data`.
 - `--config-push-timeout` (default `5m`, counted from the OpenNebula start
