@@ -12,6 +12,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
@@ -204,5 +205,19 @@ func TestMintErrorDropsTheAPIMessage(t *testing.T) {
 	sec := created(t, cs)[0].Data["token-secret"]
 	if strings.Contains(err.Error(), string(sec)) || strings.Contains(err.Error(), "admission") {
 		t.Fatalf("the API message leaked: %v", err)
+	}
+}
+
+func TestMintErrorWithAnUnknownReasonIsGeneric(t *testing.T) {
+	cs := fake.NewSimpleClientset()
+	cs.PrependReactor("create", "secrets",
+		func(clienttesting.Action) (bool, runtime.Object, error) {
+			return true, nil, &apierrors.StatusError{ErrStatus: metav1.Status{
+				Status: metav1.StatusFailure, Reason: "SENTINEL-reason", Message: "SENTINEL-message"}}
+		})
+	_, err := newMinter(cs, time.Hour, nil).Mint(context.Background(), 7)
+	if err == nil || strings.Contains(err.Error(), "SENTINEL") ||
+		!strings.Contains(err.Error(), "request failed") {
+		t.Fatalf("want the generic category, got %v", err)
 	}
 }

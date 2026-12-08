@@ -114,6 +114,29 @@ func (m *Minter) secretFor(id, secret string, exp time.Time, vmID int) *corev1.S
 	}
 }
 
+// failureCategory names a failed create with a constant of this package, so
+// no text from the API reaches an error or a log. Unknown reasons are generic.
+func failureCategory(err error) string {
+	switch apierrors.ReasonForError(err) {
+	case metav1.StatusReasonForbidden:
+		return "Forbidden"
+	case metav1.StatusReasonUnauthorized:
+		return "Unauthorized"
+	case metav1.StatusReasonInvalid:
+		return "Invalid"
+	case metav1.StatusReasonTimeout, metav1.StatusReasonServerTimeout:
+		return "Timeout"
+	case metav1.StatusReasonTooManyRequests:
+		return "TooManyRequests"
+	case metav1.StatusReasonServiceUnavailable:
+		return "ServiceUnavailable"
+	case metav1.StatusReasonInternalError:
+		return "InternalError"
+	default:
+		return "request failed"
+	}
+}
+
 // Mint creates a token Secret for the VM. A name clash retries with a fresh
 // id, up to three attempts. Nothing but the id, expiry and VM id is logged.
 func (m *Minter) Mint(ctx context.Context, vmID int) (Token, error) {
@@ -137,11 +160,7 @@ func (m *Minter) Mint(ctx context.Context, vmID int) (Token, error) {
 			if cerr := ctx.Err(); cerr != nil {
 				return Token{}, fmt.Errorf("create bootstrap token secret: %w", cerr)
 			}
-			reason := apierrors.ReasonForError(err)
-			if reason == "" {
-				reason = "request failed"
-			}
-			return Token{}, fmt.Errorf("create bootstrap token secret: %s", reason)
+			return Token{}, fmt.Errorf("create bootstrap token secret: %s", failureCategory(err))
 		}
 		m.log.Info("bootstrap token minted", "token_id", id,
 			"expires", exp.Format(time.RFC3339), "vm", vmID)
