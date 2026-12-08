@@ -158,7 +158,7 @@ func newPushEnvTTL(t *testing.T, configured bool, ttl time.Duration) *pushEnv {
 		gate: &gateMaint{real: &talosapi.Client{Port: tf.Port(), ProbeWait: 100 * time.Millisecond}},
 	}
 	minter := bootstrap.New(pe.cs.CoreV1().Secrets(bootstrap.Namespace), ttl,
-		[]string{"system:bootstrappers:nodes"}, nil, nil)
+		[]string{"system:bootstrappers:nodes"}, nil, func() time.Time { return pe.now })
 	pe.env = newEnvCfg(t, func(c *Config, f *one.Fake) {
 		c.Delivery, c.PushTimeout = DeliveryTalosAPI, 5*time.Minute
 		c.Maintenance, c.Nodes, c.Tokens = pe.gate, pe.nodes, minter
@@ -382,6 +382,7 @@ func TestExpiringCachedTokenIsMintedAgain(t *testing.T) {
 	pe.tick()
 	pe.now = pe.now.Add(16 * time.Minute) // under 5 minutes of 20 left
 	pe.f.SetStarted(pe.f.All()[0].ID, pe.now)
+	pe.f.SetCreated(pe.f.All()[0].ID, pe.now)
 	pe.s.cfg.PushTimeout = time.Hour
 	pe.talos.SetFailApply(nil)
 	pe.tick()
@@ -666,36 +667,6 @@ func TestLateJoinBeforeTimeoutTerminateIsNotKilled(t *testing.T) {
 	}
 }
 
-func TestDeleteNodesDuringTimeoutLeavesNoPhantomPlaceholder(t *testing.T) {
-	pe := newPushEnv(t, false)
-	pe.f.KeepOnTerminate = true
-	id := pe.timedOutVM()
-	pe.gate.probed = make(chan struct{}, 1)
-	pe.s.mutMu.Lock() // a DeleteNodes holds it
-	done := make(chan struct{})
-	go func() { pe.tick(); close(done) }()
-	select {
-	case <-pe.gate.probed:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the pusher never probed")
-	}
-	time.Sleep(50 * time.Millisecond)
-	if err := pe.s.terminate(context.Background(), id); err != nil {
-		t.Fatal(err)
-	}
-	pe.s.mutMu.Unlock()
-	<-done
-	if pe.f.Count("terminate") != 1 {
-		t.Fatalf("%d terminates, want the single DeleteNodes one", pe.f.Count("terminate"))
-	}
-	pe.s.mu.Lock()
-	n := len(pe.s.failed)
-	pe.s.mu.Unlock()
-	if n != 0 {
-		t.Fatalf("%d placeholders after a concurrent delete, want 0", n)
-	}
-}
-
 func TestFailedTerminateAddsNoPlaceholderAndRetries(t *testing.T) {
 	pe := newPushEnv(t, false)
 	id := pe.timedOutVM()
@@ -801,11 +772,20 @@ func (pe *pushEnv) secondStart() *Server {
 func TestOldUnjoinedVMAfterARestartIsNotTerminated(t *testing.T) {
 	pe := newPushEnv(t, false)
 	id := pe.create()
-	pe.f.SetStarted(id, pe.now.Add(-3*time.Hour))
+	pe.f.SetCreated(id, pe.now.Add(-3*time.Hour))
+	// A migration restarted the VM two minutes ago: its start is recent but
+	// it is still an old VM.
+	pe.f.SetStarted(id, pe.now.Add(-2*time.Minute))
 	pe.gate.refuse = 1 << 20
 	s2 := pe.secondStart()
 	for range 3 {
 		s2.pushOnce(context.Background())
+	}
+	if pe.gate.probes != 0 {
+		t.Fatalf("%d probes of a VM too old to act on", pe.gate.probes)
+	}
+	if g := testutil.ToFloat64(s2.m.ConfigPushPending); g != 0 {
+		t.Fatalf("pending gauge = %v, want the old VM left out", g)
 	}
 	if !pe.f.Has(id) || pe.f.Count("terminate") != 0 {
 		t.Fatal("a long-running VM without a Node was terminated")
@@ -824,7 +804,8 @@ func TestOldUnjoinedVMAfterARestartIsNotTerminated(t *testing.T) {
 func TestOldSettledVMAfterARestartIsNotTerminated(t *testing.T) {
 	pe := newPushEnv(t, true)
 	id := pe.create()
-	pe.f.SetStarted(id, pe.now.Add(-3*time.Hour))
+	pe.f.SetCreated(id, pe.now.Add(-3*time.Hour))
+	pe.f.SetStarted(id, pe.now.Add(-2*time.Minute))
 	s2 := pe.secondStart()
 	s2.pushOnce(context.Background())
 	s2.pushOnce(context.Background())
@@ -903,37 +884,192 @@ func TestOneNodeListPerTickAndOldestFirst(t *testing.T) {
 }
 
 func TestNoSecondPlaceholderAfterTheDeleteMarkExpires(t *testing.T) {
+	// Production defaults: push 5m, window 15m, delete mark 10m.
 	pe := newPushEnv(t, false)
-	pe.s.cfg.ProvisionErrorWindow = 30 * time.Minute
 	pe.f.KeepOnTerminate = true // an acked terminate, the VM stays listed
 	id := pe.timedOutVM()
 	pe.tick()
-	pe.now = pe.now.Add(deletingBound + time.Minute)
+	pe.now = pe.now.Add(deletingBound + time.Minute) // past the window too
 	pe.sync()
+	pe.s.mu.Lock()
+	target := pe.s.targetLocked()
+	pe.s.mu.Unlock()
+	if target != 1 {
+		t.Fatalf("target = %d with the listed VM, want only the placeholder", target)
+	}
 	pe.tick()
 	pe.s.mu.Lock()
 	n := len(pe.s.failed)
+	target = pe.s.targetLocked()
 	pe.s.mu.Unlock()
-	if n != 1 || pe.pushes("timeout") != 1 {
-		t.Fatalf("placeholders=%d timeouts=%d, want 1 and 1", n, pe.pushes("timeout"))
+	if n != 1 || target != 1 || pe.pushes("timeout") != 1 {
+		t.Fatalf("placeholders=%d target=%d timeouts=%d, want 1, 1 and 1",
+			n, target, pe.pushes("timeout"))
 	}
 	if pe.f.Count("terminate") != 2 || !pe.f.Has(id) {
 		t.Fatalf("terminates=%d, want the VM retried once", pe.f.Count("terminate"))
 	}
+	if g := testutil.ToFloat64(pe.s.m.ConfigPushPending); g != 0 {
+		t.Fatalf("pending gauge = %v, want 0", g)
+	}
 }
 
-func TestShortLivedTokenIsReusedAcrossFailedApplies(t *testing.T) {
+func TestShortLivedTokenIsReusedUntilHalfItsTTL(t *testing.T) {
 	pe := newPushEnvTTL(t, false, time.Minute)
 	pe.create()
 	pe.talos.SetFailApply(errors.New("boom"))
-	for range 3 {
-		pe.tick()
+	steps := []struct {
+		advance time.Duration
+		mints   int
+	}{
+		{0, 1},
+		{20 * time.Second, 1}, // 40s left, more than ttl/2
+		{20 * time.Second, 2}, // 20s left: minted again
+		{5 * time.Second, 2},  // the new token has 55s left
 	}
-	if pe.pushes("error") != 3 || pe.mints() != 1 {
-		t.Fatalf("errors=%d mints=%d, want 3 and 1 with a 1 minute TTL",
-			pe.pushes("error"), pe.mints())
+	for i, st := range steps {
+		pe.now = pe.now.Add(st.advance)
+		pe.tick()
+		if got := pe.mints(); got != st.mints {
+			t.Fatalf("step %d: %d mints, want %d", i, got, st.mints)
+		}
 	}
 }
+
+func TestAcceptedConfigWithTheNodeStillInMaintenance(t *testing.T) {
+	pe := newPushEnv(t, false)
+	pe.create()
+	pe.talos.SetStayMaintenance(true)
+	pe.talos.SetDropReply(true)
+	pe.tick()
+	if pe.talos.Configured() || len(pe.talos.Applies()) != 1 || pe.pushes("error") != 1 {
+		t.Fatalf("configured=%v applies=%d errors=%d", pe.talos.Configured(),
+			len(pe.talos.Applies()), pe.pushes("error"))
+	}
+	// Still in maintenance mode, so the next tick sends the config again; the
+	// node takes the same config, which is why that is acceptable.
+	pe.tick()
+	if pe.gate.applies != 2 || len(pe.talos.Applies()) != 2 {
+		t.Fatalf("attempts=%d applies=%d, want 2 and 2", pe.gate.applies, len(pe.talos.Applies()))
+	}
+	pe.talos.SetConfigured(true)
+	pe.tick()
+	if pe.gate.applies != 2 || pe.pushes("configured") != 1 {
+		t.Fatalf("attempts=%d configured=%d after the switch to mTLS",
+			pe.gate.applies, pe.pushes("configured"))
+	}
+}
+
+func TestOldVMIsNotProbedButStillWatchedForItsNode(t *testing.T) {
+	pe := newPushEnv(t, false)
+	id := pe.create()
+	pe.f.SetCreated(id, pe.now.Add(-3*time.Hour))
+	pe.tick()
+	if pe.gate.probes != 0 {
+		t.Fatal("probed a VM too old to act on")
+	}
+	pe.nodes.join(id)
+	pe.tick()
+	pe.s.pushMu.Lock()
+	joined := pe.s.pushes[id] != nil && pe.s.pushes[id].joined
+	pe.s.pushMu.Unlock()
+	if !joined {
+		t.Fatal("the old VM's Node was not noticed")
+	}
+}
+
+func TestWaitingTooLongForTheLockDropsTheTimeoutVerdict(t *testing.T) {
+	pe := newPushEnv(t, false)
+	pe.s.lockWait = 50 * time.Millisecond
+	id := pe.timedOutVM()
+	parked := make(chan struct{}, 2)
+	pe.s.beforeMut = func() { parked <- struct{}{} }
+	pe.s.mutMu.Lock() // a DeleteNodes that runs long
+	done := make(chan struct{})
+	go func() { pe.tick(); close(done) }()
+	waitFor(t, parked, "the timeout at its pre-lock checkpoint")
+	time.Sleep(4 * pe.s.lockWait)
+	pe.nodes.join(id) // the Node appears while it waits
+	pe.s.mutMu.Unlock()
+	waitFor(t, done, "the tick")
+	pe.s.mu.Lock()
+	n := len(pe.s.failed)
+	pe.s.mu.Unlock()
+	if !pe.f.Has(id) || pe.f.Count("terminate") != 0 || n != 0 {
+		t.Fatalf("present=%v terminates=%d placeholders=%d after a long lock wait",
+			pe.f.Has(id), pe.f.Count("terminate"), n)
+	}
+	pe.tick()
+	if pe.f.Count("terminate") != 0 {
+		t.Fatal("terminated a VM that joined")
+	}
+}
+
+func TestBusyJobStartingBeforeTheLockStopsTheTimeout(t *testing.T) {
+	pe := newPushEnv(t, false)
+	id := pe.timedOutVM()
+	pe.s.beforeMut = func() {
+		pe.s.mu.Lock()
+		pe.s.busy++
+		pe.s.mu.Unlock()
+	}
+	pe.tick()
+	if !pe.f.Has(id) || pe.f.Count("terminate") != 0 {
+		t.Fatal("terminated while an allocation was busy")
+	}
+}
+
+func TestTimeoutDeadlineComesFromFreshInfo(t *testing.T) {
+	pe := newPushEnv(t, false)
+	id := pe.timedOutVM()
+	// The VM restarts while the probe runs, so its start is now recent.
+	pe.gate.afterProbe = func() { pe.f.SetStarted(id, pe.now) }
+	pe.tick()
+	if !pe.f.Has(id) || pe.f.Count("terminate") != 0 {
+		t.Fatal("terminated on a deadline computed from a stale start")
+	}
+}
+
+func TestAddressChangeDuringTheProbeDiscardsTheTimeout(t *testing.T) {
+	pe := newPushEnv(t, false)
+	id := pe.timedOutVM()
+	pe.gate.afterProbe = func() { pe.f.SetIPs(id, netip.MustParseAddr("127.0.0.2")) }
+	pe.tick()
+	if !pe.f.Has(id) || pe.f.Count("terminate") != 0 {
+		t.Fatal("terminated on a verdict about another address")
+	}
+	pe.gate.afterProbe = nil
+	pe.tick() // classified again against the new address
+	if pe.f.Has(id) || pe.f.Count("terminate") != 1 {
+		t.Fatalf("present=%v terminates=%d, want the VM timed out on the next tick",
+			pe.f.Has(id), pe.f.Count("terminate"))
+	}
+}
+
+func TestAddressAppearingDuringTheTimeoutCheckDiscardsIt(t *testing.T) {
+	pe := newPushEnv(t, false)
+	id := pe.create()
+	pe.f.SetIPs(id)
+	pe.f.SetStarted(id, pe.now.Add(-6*time.Minute))
+	pe.sync()
+	// The address shows up between the candidate read and the timeout check.
+	var calls atomic.Int32
+	pe.setHook(func(op string) error {
+		if op == "info" && calls.Add(1) == 1 {
+			return nil
+		}
+		if op == "info" && calls.Load() == 2 {
+			pe.f.SetIPs(id, loopback)
+		}
+		return nil
+	})
+	pe.tick()
+	if !pe.f.Has(id) || pe.f.Count("terminate") != 0 {
+		t.Fatal("terminated although an address appeared")
+	}
+}
+
+// waitFor receives from ch within a bound or fails the test.
 
 func TestRemoteApplyMessageAndTokenNeverReachTheLogs(t *testing.T) {
 	pe := newPushEnv(t, false)
@@ -967,6 +1103,16 @@ func TestSecretCreateErrorMessageNeverReachesTheLogs(t *testing.T) {
 	pe.tick()
 	if pe.pushes("error") != 1 || strings.Contains(pe.logs.String(), "SENTINEL") {
 		t.Fatalf("errors=%d logs:\n%s", pe.pushes("error"), pe.logs.String())
+	}
+}
+
+// waitFor receives from ch within a bound or fails the test.
+func waitFor(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
 	}
 }
 
@@ -1014,12 +1160,16 @@ func TestDeleteNodesAndTimeoutTerminateOnce(t *testing.T) {
 					t.Error(err)
 				}
 			}
+			parked := make(chan struct{}, 4)
+			pe.s.beforeMut = func() { parked <- struct{}{} }
 			var wg sync.WaitGroup
 			wg.Add(1)
 			go func() { defer wg.Done(); first() }()
-			<-reached // the first caller is inside its terminate, holding mutMu
+			waitFor(t, parked, "the first path at its pre-lock checkpoint")
+			waitFor(t, reached, "the first path inside its terminate, holding mutMu")
 			wg.Add(1)
 			go func() { defer wg.Done(); second() }()
+			waitFor(t, parked, "the second path at its pre-lock checkpoint")
 			close(release)
 			wg.Wait()
 			if n := terminates.Load(); n != 1 {

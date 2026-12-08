@@ -88,6 +88,16 @@ type Server struct {
 	// pushMu guards the per-VM push state (push.go).
 	pushMu sync.Mutex
 	pushes map[int]*pushVM
+
+	// expired holds the VMs the push timeout already terminated. They are
+	// kept out of the target, since a failed provision stands for them. Guarded
+	// by mu.
+	expired map[int]bool
+	// lockWait is the longest the push timeout waits for mutMu before it
+	// drops its verdict. beforeMut, when set, runs just before a mutMu
+	// acquisition in the timeout and in DeleteNodes (a test checkpoint).
+	lockWait  time.Duration
+	beforeMut func()
 }
 
 // New builds a server. uid is the OpenNebula user the client runs as.
@@ -109,6 +119,8 @@ func New(cfg Config, client one.Client, uid int, log *slog.Logger, m *Metrics) (
 		snapshot: map[int]one.VM{}, local: map[int]one.VM{},
 		deleting: map[int]time.Time{}, misses: map[int]int{},
 		pushes:     map[int]*pushVM{},
+		expired:    map[int]bool{},
+		lockWait:   time.Second,
 		refreshSem: make(chan struct{}, 1), wake: make(chan struct{}, 1),
 		// Seeded from the clock so a restart does not reuse placeholder ids.
 		failedSeq: int(time.Now().Unix() % 1_000_000_000),
@@ -197,7 +209,7 @@ func (s *Server) targetLocked() int {
 	now := s.now()
 	n := s.queued + s.inflight + len(s.failed)
 	for _, v := range s.membersLocked() {
-		if s.liveLocked(v, now) {
+		if s.liveLocked(v, now) && !s.expired[v.ID] {
 			n++
 		}
 	}
@@ -474,6 +486,9 @@ func (s *Server) NodeGroupIncreaseSize(ctx context.Context, req *pb.NodeGroupInc
 func (s *Server) NodeGroupDeleteNodes(ctx context.Context, req *pb.NodeGroupDeleteNodesRequest) (*pb.NodeGroupDeleteNodesResponse, error) {
 	if err := s.checkGroup(req.GetId()); err != nil {
 		return nil, err
+	}
+	if s.beforeMut != nil {
+		s.beforeMut()
 	}
 	s.mutMu.Lock()
 	defer s.mutMu.Unlock()

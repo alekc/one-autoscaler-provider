@@ -38,10 +38,7 @@ type pushVM struct {
 	// joined: the VM has a Node; nothing more to do for it.
 	joined     bool
 	classified bool // the first probe was logged
-	// expired: a terminate for the timeout was acknowledged. A VM that stays
-	// listed after that never gets a second placeholder.
-	expired bool
-	// warned records the one-time warnings: no IPv4, no start time, too old.
+	// The one-time warnings: no IPv4, no start time, too old to act on.
 	warnedNoIP, warnedNoStart, warnedOld bool
 	token                                string
 	tokenExp                             time.Time
@@ -59,12 +56,23 @@ func firstIPv4(v one.VM) (netip.Addr, bool) {
 }
 
 // startOf is when the VM began running, or its creation time when
-// OpenNebula recorded no start.
+// OpenNebula recorded no start. It drives the push and join deadlines.
 func startOf(v one.VM) time.Time {
 	if v.Started.IsZero() {
 		return v.Created
 	}
 	return v.Started
+}
+
+// tooOld reports a VM created longer ago than the provision error window,
+// or one with no creation time to judge by. The deadline uses the start,
+// this uses the creation: a VM migrated recently is still an old VM.
+func (s *Server) tooOld(v one.VM) bool {
+	c := v.Created
+	if c.IsZero() {
+		c = v.Started
+	}
+	return c.IsZero() || s.now().Sub(c) > s.cfg.ProvisionErrorWindow
 }
 
 // RunPusher pushes the worker config to new VMs every interval until ctx is
@@ -83,7 +91,7 @@ func (s *Server) RunPusher(ctx context.Context, every time.Duration) {
 }
 
 // pushCandidates copies the running members that may still need a config,
-// oldest first, pruning the push state of VMs that left the snapshot.
+// oldest first, pruning the state of VMs that left the snapshot.
 func (s *Server) pushCandidates() (cands []one.VM, busy bool) {
 	now := s.now()
 	s.mu.Lock()
@@ -94,6 +102,11 @@ func (s *Server) pushCandidates() (cands []one.VM, busy bool) {
 		live[v.ID] = true
 		if s.liveLocked(v, now) && v.State == one.StateActive && v.LCMState == one.LCMRunning {
 			out = append(out, v)
+		}
+	}
+	for id := range s.expired {
+		if !live[id] {
+			delete(s.expired, id)
 		}
 	}
 	busy = s.busy > 0
@@ -122,22 +135,23 @@ func (s *Server) pushCandidates() (cands []one.VM, busy bool) {
 	return kept, busy
 }
 
-// setPending sets the gauge to the candidates still without their config,
-// leaving out those already sent a terminate.
+// setPending sets the gauge to the candidates still waiting for their
+// config. VMs already sent a terminate and VMs too old to act on are left
+// out.
 func (s *Server) setPending(cands []one.VM) {
 	s.pushMu.Lock()
-	var open []int
+	var open []one.VM
 	for _, v := range cands {
 		if st := s.pushes[v.ID]; st == nil || (!st.settled && !st.joined) {
-			open = append(open, v.ID)
+			open = append(open, v)
 		}
 	}
 	s.pushMu.Unlock()
 	now := s.now()
 	s.mu.Lock()
 	n := 0
-	for _, id := range open {
-		if !s.deletingLocked(id, now) {
+	for _, v := range open {
+		if !s.deletingLocked(v.ID, now) && !s.expired[v.ID] && !s.tooOld(v) {
 			n++
 		}
 	}
@@ -151,7 +165,8 @@ func (s *Server) setPending(cands []one.VM) {
 func (s *Server) pushOnce(ctx context.Context) {
 	cands, busy := s.pushCandidates()
 	defer func() { s.setPending(cands) }()
-	// The busy count is global: an allocation in progress pauses every push.
+	// The busy count is sampled here and again under the lock before a
+	// terminate; a job that starts in between is not seen by the pushes.
 	if busy || len(cands) == 0 {
 		return
 	}
@@ -281,6 +296,21 @@ func (s *Server) pushOne(ctx context.Context, c one.VM) bool {
 	if !ok {
 		return true
 	}
+	s.mu.Lock()
+	again := s.expired[v.ID]
+	s.mu.Unlock()
+	if again {
+		// Terminated by this process, yet still listed: ask again.
+		return s.expire(ctx, v, false, true)
+	}
+	if s.tooOld(v) {
+		// Not probed, pushed or terminated; the Node list still watches it.
+		if s.once(v.ID, func(p *pushVM) *bool { return &p.warnedOld }) {
+			s.log.Warn("config push: VM without a Node is older than the provision "+
+				"error window, leaving it alone", "id", v.ID, "name", v.Name)
+		}
+		return true
+	}
 	if v.Started.IsZero() && s.once(v.ID, func(p *pushVM) *bool { return &p.warnedNoStart }) {
 		s.log.Warn("config push: no start time in the VM history, using its creation time",
 			"id", v.ID, "name", v.Name)
@@ -292,7 +322,7 @@ func (s *Server) pushOne(ctx context.Context, c one.VM) bool {
 	if settled {
 		// Pushed or configured: only a missing join can still end it.
 		if s.pastStart(v, s.cfg.PushTimeout+joinMargin) {
-			return s.expire(ctx, v, true)
+			return s.expire(ctx, v, true, false)
 		}
 		return true
 	}
@@ -303,7 +333,7 @@ func (s *Server) pushOne(ctx context.Context, c one.VM) bool {
 				"id", v.ID, "name", v.Name)
 		}
 		if s.pastStart(v, s.cfg.PushTimeout) {
-			return s.expire(ctx, v, false)
+			return s.expire(ctx, v, false, false)
 		}
 		return true
 	}
@@ -316,7 +346,7 @@ func (s *Server) pushOne(ctx context.Context, c one.VM) bool {
 		s.m.ConfigPushes.WithLabelValues(pushConfigured).Inc()
 		s.markSettled(v.ID)
 	case s.pastStart(v, s.cfg.PushTimeout):
-		return s.expire(ctx, v, false)
+		return s.expire(ctx, v, false, false)
 	case class == talosapi.NotReady:
 		s.m.ConfigPushes.WithLabelValues(pushNotReady).Inc()
 	case class == talosapi.Failed:
@@ -385,8 +415,9 @@ func (s *Server) pushConfig(ctx context.Context, v one.VM, ip netip.Addr) {
 		fail(err)
 		return
 	}
-	// The VM may have been deleted, replaced or joined since the probe. A
-	// delete that lands after this check reaches at most a VM going away.
+	// The VM may have been deleted, replaced or joined since the probe. The
+	// window is narrowed, not closed: a delete after this check reaches at
+	// most a VM going away.
 	if !s.stillPushable(ctx, v, ip) {
 		return
 	}
@@ -401,11 +432,9 @@ func (s *Server) pushConfig(ctx context.Context, v one.VM, ip netip.Addr) {
 	s.log.Info("worker config pushed", "id", v.ID, "name", v.Name, "ip", ip.String())
 }
 
-// stillPushable re-checks the VM and the Nodes just before a push.
+// stillPushable re-checks the Nodes, then the VM, just before a push. The
+// VM check is last so it is the freshest.
 func (s *Server) stillPushable(ctx context.Context, v one.VM, ip netip.Addr) bool {
-	if _, ok := s.liveVM(ctx, v.ID, ip); !ok {
-		return false
-	}
 	joined, err := s.hasNode(ctx, v.ID)
 	if err != nil {
 		s.log.Warn("config push: node list failed, not pushing", "err", err)
@@ -415,27 +444,29 @@ func (s *Server) stillPushable(ctx context.Context, v one.VM, ip netip.Addr) boo
 		s.markJoined(v.ID)
 		return false
 	}
-	return true
+	_, ok := s.liveVM(ctx, v.ID, ip)
+	return ok
 }
 
-// expire terminates a VM whose config never went out in time, or whose node
-// got one and never joined (settled), but only inside the provision error
-// window: an older VM is long-running and not judged here. Reads happen
-// before mutMu; under it only memory is re-checked. False: Node list failed.
-func (s *Server) expire(ctx context.Context, c one.VM, settled bool) bool {
-	if s.pastStart(c, s.cfg.ProvisionErrorWindow) {
-		if s.once(c.ID, func(p *pushVM) *bool { return &p.warnedOld }) {
-			s.log.Warn("config push: VM without a Node is older than the provision "+
-				"error window, not terminating it", "id", c.ID, "name", c.Name)
-		}
-		return true
-	}
+// expire terminates a VM that got no config, or got one and never joined
+// (settled), if created inside the provision error window. A retry (already
+// terminated here) skips that limit and adds no placeholder. A wait for
+// mutMu over lockWait drops the verdict. False: the Node list failed.
+func (s *Server) expire(ctx context.Context, c one.VM, settled, retry bool) bool {
 	deadline := s.cfg.PushTimeout
 	if settled {
 		deadline += joinMargin
 	}
+	seen, seenOK := firstIPv4(c)
 	v, ok := s.liveVM(ctx, c.ID, netip.Addr{})
-	if !ok || !s.pastStart(v, deadline) || s.pastStart(v, s.cfg.ProvisionErrorWindow) {
+	if !ok {
+		return true
+	}
+	if cur, curOK := firstIPv4(v); curOK != seenOK || cur != seen {
+		s.log.Info("config push: address changed, deciding again next tick", "id", v.ID)
+		return true
+	}
+	if !retry && (s.tooOld(v) || !s.pastStart(v, deadline)) {
 		return true
 	}
 	joined, err := s.hasNode(ctx, v.ID)
@@ -448,10 +479,20 @@ func (s *Server) expire(ctx context.Context, c one.VM, settled bool) bool {
 		return true
 	}
 
+	if s.beforeMut != nil {
+		s.beforeMut()
+	}
+	waited := time.Now()
 	s.mutMu.Lock()
 	defer s.mutMu.Unlock()
+	if time.Since(waited) > s.lockWait {
+		s.log.Info("config push: waited too long for the lock, deciding again next tick",
+			"id", v.ID)
+		return true
+	}
 	s.mu.Lock()
-	ok = s.memberLocked(v.ID) && !s.deletingLocked(v.ID, s.now()) && s.busy == 0
+	ok = s.memberLocked(v.ID) && !s.deletingLocked(v.ID, s.now()) && s.busy == 0 &&
+		(retry || (!s.tooOld(v) && s.pastStart(v, deadline)))
 	s.mu.Unlock()
 	if !ok {
 		return true
@@ -461,14 +502,11 @@ func (s *Server) expire(ctx context.Context, c one.VM, settled bool) bool {
 			"name", v.Name, "err", err)
 		return true
 	}
-	st := s.pushState(v.ID)
-	s.pushMu.Lock()
-	first := !st.expired
-	st.expired = true
-	s.pushMu.Unlock()
 	s.mu.Lock()
 	s.markDeletedLocked(v.ID)
+	first := !s.expired[v.ID]
 	if first {
+		s.expired[v.ID] = true
 		cause := fmt.Errorf("no worker config reached vm %d within %s of its start",
 			v.ID, s.cfg.PushTimeout)
 		if settled {
@@ -481,6 +519,9 @@ func (s *Server) expire(ctx context.Context, c one.VM, settled bool) bool {
 	if first {
 		s.m.ConfigPushes.WithLabelValues(pushTimedOut).Inc()
 		s.log.Info("worker config push timed out, vm terminated", "id", v.ID, "name", v.Name)
+	} else {
+		s.log.Info("vm still listed after its timeout terminate, terminated again",
+			"id", v.ID, "name", v.Name)
 	}
 	return true
 }

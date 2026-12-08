@@ -38,6 +38,9 @@ type Fake struct {
 	// DropReply makes the node take the config and then fail the call, like
 	// a reply lost on the way back.
 	dropReply bool
+	// stayMaint keeps a node that took the config in maintenance mode, until
+	// SetConfigured flips it: the window before it reboots into mTLS.
+	stayMaint bool
 	// failApply makes the call fail before the config is taken.
 	failApply error
 	// echo makes a failed call repeat the request body in its message.
@@ -125,6 +128,14 @@ func (f *Fake) SetConfigured(v bool) {
 	f.configured = v
 }
 
+// SetStayMaintenance keeps the node answering in maintenance mode after it
+// took a config, until SetConfigured(true).
+func (f *Fake) SetStayMaintenance(v bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stayMaint = v
+}
+
 // SetDropReply makes the next calls take the config and then fail.
 func (f *Fake) SetDropReply(v bool) {
 	f.mu.Lock()
@@ -179,7 +190,7 @@ func (f *Fake) ApplyConfiguration(_ context.Context, req *machineapi.ApplyConfig
 	data := append([]byte(nil), req.GetData()...)
 	f.applies = append(f.applies, data)
 	f.modes = append(f.modes, req.GetMode())
-	f.configured = true
+	f.configured = !f.stayMaint
 	drop, cb := f.dropReply, f.onApply
 	f.mu.Unlock()
 	if cb != nil {
