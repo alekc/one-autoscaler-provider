@@ -283,6 +283,30 @@ func TestParseSettingsTokenNeedsPatchableConfig(t *testing.T) {
 	}
 }
 
+func TestParseSettingsTokenTTLFloorWithTalosAPI(t *testing.T) {
+	// The default 30s call timeout needs 2*(2*30s+10s) = 140s.
+	for ttl, ok := range map[string]bool{"1m": false, "139s": false, "3m": true, "20m": true} {
+		args := append(fullArgs(), "--worker-config-delivery=talos-api", "--bootstrap-token-ttl="+ttl)
+		_, err := parseSettings(args, noEnv, readOK)
+		if (err == nil) != ok {
+			t.Errorf("talos-api ttl %s: err = %v, want ok = %v", ttl, err, ok)
+		}
+		if err != nil && (!strings.Contains(err.Error(), "--call-timeout 30s") ||
+			!strings.Contains(err.Error(), "2m20s")) {
+			t.Errorf("ttl %s: the error does not name both values: %v", ttl, err)
+		}
+	}
+	// A shorter call timeout lowers the floor; user-data mode has none.
+	args := append(fullArgs(), "--worker-config-delivery=talos-api",
+		"--call-timeout=5s", "--bootstrap-token-ttl=1m")
+	if _, err := parseSettings(args, noEnv, readOK); err != nil {
+		t.Errorf("1m with a 5s call timeout: %v", err)
+	}
+	if _, err := parseSettings(append(fullArgs(), "--bootstrap-token-ttl=1m"), noEnv, readOK); err != nil {
+		t.Errorf("user-data 1m: %v", err)
+	}
+}
+
 func TestParseSettingsDelivery(t *testing.T) {
 	s, err := parseSettings(fullArgs(), noEnv, readOK)
 	if err != nil || s.Group.Delivery != "user-data" || s.needsKube() {

@@ -256,6 +256,13 @@ func validateBootstrap(s *settings, groups string, workerCfg []byte) []error {
 		errs = append(errs, fmt.Errorf(
 			"--bootstrap-token-ttl %s must be 0 or between %s and %s", ttl, minTokenTTL, maxTokenTTL))
 	}
+	if ttl != 0 && s.Group.Delivery == provider.DeliveryTalosAPI {
+		if min := provider.MinPushTokenTTL(s.Group.CallTimeout); ttl < min {
+			errs = append(errs, fmt.Errorf(
+				"--bootstrap-token-ttl %s is too short for --call-timeout %s with talos-api: "+
+					"at least %s is needed", ttl, s.Group.CallTimeout, min))
+		}
+	}
 	for _, g := range strings.Split(groups, ",") {
 		if !groupRe.MatchString(g) {
 			errs = append(errs, fmt.Errorf(

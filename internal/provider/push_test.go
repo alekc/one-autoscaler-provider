@@ -1031,14 +1031,20 @@ func TestConfiguredProbeOfAVMThatMovedDoesNotSettle(t *testing.T) {
 }
 
 func TestCachedTokenMustOutliveTheChecksAndTheApply(t *testing.T) {
-	pe := newPushEnvTTL(t, false, time.Minute)
-	pe.s.cfg.CallTimeout = 30 * time.Second // 2*30s + 10s apply > the 1m TTL
+	// The smallest legal TTL for a 30s call timeout: twice the 70s a push needs.
+	pe := newPushEnvTTL(t, false, MinPushTokenTTL(30*time.Second))
+	pe.s.cfg.CallTimeout = 30 * time.Second
 	pe.create()
 	pe.talos.SetFailApply(errors.New("boom"))
 	pe.tick()
 	pe.tick()
+	if pe.mints() != 1 {
+		t.Fatalf("mints = %d, want the fresh token reused", pe.mints())
+	}
+	pe.now = pe.now.Add(80 * time.Second) // under 70s left: too short to push
+	pe.tick()
 	if pe.mints() != 2 {
-		t.Fatalf("mints = %d, want a fresh token for each attempt", pe.mints())
+		t.Fatalf("mints = %d, want a new token once it cannot outlive the apply", pe.mints())
 	}
 }
 

@@ -375,6 +375,14 @@ func (s *Server) probe(ctx context.Context, v one.VM, ip netip.Addr) (talosapi.C
 	return class, err
 }
 
+// pushTokenNeed is the life a token must have left to be pushed: two reads
+// of up to the call timeout, then the apply.
+func pushTokenNeed(call time.Duration) time.Duration { return 2*call + applyTimeout }
+
+// MinPushTokenTTL is the shortest bootstrap token TTL that works with the
+// push: a fresh token is then reused for at least one more attempt.
+func MinPushTokenTTL(call time.Duration) time.Duration { return 2 * pushTokenNeed(call) }
+
 // token returns the VM's bootstrap token, minted on first use and again when
 // less than the refresh margin is left. It is empty when minting is off.
 func (s *Server) token(ctx context.Context, id int) (string, error) {
@@ -386,7 +394,7 @@ func (s *Server) token(ctx context.Context, id int) (string, error) {
 	tok, exp, margin := st.token, st.tokenExp, st.tokenMargin
 	s.pushMu.Unlock()
 	// It must also outlive the pre-apply reads and the apply itself.
-	need := max(margin, 2*s.cfg.CallTimeout+applyTimeout)
+	need := max(margin, pushTokenNeed(s.cfg.CallTimeout))
 	if tok != "" && exp.Sub(s.now()) >= need {
 		return tok, nil
 	}
