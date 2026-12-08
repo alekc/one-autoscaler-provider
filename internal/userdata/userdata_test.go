@@ -277,3 +277,24 @@ func TestHasClusterToken(t *testing.T) {
 		t.Error("invalid yaml must error")
 	}
 }
+
+func TestPatchRawIsThePlainYAMLBehindPatch(t *testing.T) {
+	raw, err := PatchRaw([]byte(worker), "one://7", "abcdef.0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc, err := Patch([]byte(worker), "one://7", "abcdef.0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decode(t, enc) != string(raw) {
+		t.Fatal("Patch is not the base64 of PatchRaw")
+	}
+	if !strings.HasPrefix(string(raw), "version: v1alpha1\n") ||
+		!strings.Contains(string(raw), "provider-id: one://7") {
+		t.Fatalf("raw output is not the YAML config:\n%s", raw)
+	}
+	if _, err := PatchRaw([]byte(worker), "", ""); err == nil {
+		t.Fatal("an empty provider id must fail")
+	}
+}

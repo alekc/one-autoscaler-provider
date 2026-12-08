@@ -13,17 +13,26 @@ import (
 
 const providerIDKey = "provider-id"
 
-// Patch sets machine.kubelet.extraArgs.provider-id in the v1alpha1 document
-// of a multi-document Talos config and returns the config base64 encoded.
-// A non-empty token also becomes cluster.token; an empty one leaves it
-// alone. Other documents are copied through unchanged.
+// Patch is PatchRaw with the result base64 encoded, as USER_DATA wants it.
 func Patch(config []byte, providerID, token string) (string, error) {
+	raw, err := PatchRaw(config, providerID, token)
+	if err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(raw), nil
+}
+
+// PatchRaw sets machine.kubelet.extraArgs.provider-id in the v1alpha1
+// document of a multi-document Talos config and returns the YAML. A
+// non-empty token also becomes cluster.token; an empty one leaves it alone.
+// Other documents are copied through unchanged.
+func PatchRaw(config []byte, providerID, token string) ([]byte, error) {
 	if providerID == "" {
-		return "", errors.New("userdata: empty provider id")
+		return nil, errors.New("userdata: empty provider id")
 	}
 	docs, err := splitDocs(config)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	patched := false
 	for i, d := range docs {
@@ -32,42 +41,42 @@ func Patch(config []byte, providerID, token string) (string, error) {
 		}
 		var root yaml.Node
 		if err := yaml.Unmarshal(d.body, &root); err != nil {
-			return "", fmt.Errorf("userdata: parse document %d: %w", i, err)
+			return nil, fmt.Errorf("userdata: parse document %d: %w", i, err)
 		}
 		if !isV1Alpha1(&root) {
 			continue
 		}
 		if patched {
-			return "", errors.New("userdata: more than one v1alpha1 document")
+			return nil, errors.New("userdata: more than one v1alpha1 document")
 		}
 		if err := setProviderID(root.Content[0], providerID); err != nil {
-			return "", err
+			return nil, err
 		}
 		if token != "" {
 			if err := setClusterToken(root.Content[0], token); err != nil {
-				return "", err
+				return nil, err
 			}
 		}
 		var buf bytes.Buffer
 		enc := yaml.NewEncoder(&buf)
 		enc.SetIndent(2)
 		if err := enc.Encode(&root); err != nil {
-			return "", fmt.Errorf("userdata: encode: %w", err)
+			return nil, fmt.Errorf("userdata: encode: %w", err)
 		}
 		if err := enc.Close(); err != nil {
-			return "", fmt.Errorf("userdata: encode: %w", err)
+			return nil, fmt.Errorf("userdata: encode: %w", err)
 		}
 		docs[i].body = buf.Bytes()
 		patched = true
 	}
 	if !patched {
-		return "", errors.New("userdata: no v1alpha1 document in worker config")
+		return nil, errors.New("userdata: no v1alpha1 document in worker config")
 	}
 	var out bytes.Buffer
 	for _, d := range docs {
 		out.Write(d.body)
 	}
-	return base64.StdEncoding.EncodeToString(out.Bytes()), nil
+	return out.Bytes(), nil
 }
 
 type doc struct {
