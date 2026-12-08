@@ -38,8 +38,22 @@ func fromGoca(v *vm.VM) VM {
 		ID: v.ID, UID: v.UID, Name: v.Name,
 		State: v.StateRaw, LCMState: v.LCMStateRaw,
 		Created: time.Unix(int64(v.STime), 0),
+		Started: started(v),
 		IPs:     nicIPs(v),
 	}
+}
+
+// started returns the RSTIME of the latest history record that has one.
+func started(v *vm.VM) time.Time {
+	var t time.Time
+	for _, h := range v.HistoryRecords {
+		if h.RSTime > 0 {
+			if r := time.Unix(int64(h.RSTime), 0); r.After(t) {
+				t = r
+			}
+		}
+	}
+	return t
 }
 
 // nicAddrKeys are the NIC attributes that hold an address of the VM.

@@ -32,6 +32,8 @@ type Fake struct {
 	Calls map[string]int
 	// KeepOnTerminate makes TerminateHard succeed without removing the VM.
 	KeepOnTerminate bool
+	// DefaultIP, when valid, is the address of every VM Allocate creates.
+	DefaultIP netip.Addr
 	// Hook runs at the start of every operation, outside the lock. A
 	// non-nil error aborts the operation. Set it before sharing the fake.
 	Hook func(ctx context.Context, op string) error
@@ -109,6 +111,15 @@ func (f *Fake) SetIPs(id int, ips ...netip.Addr) {
 	}
 }
 
+// SetStarted changes the time a VM began running on a host.
+func (f *Fake) SetStarted(id int, t time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if v, ok := f.vms[id]; ok {
+		v.Started = t
+	}
+}
+
 // SetCreated changes the creation time of a VM.
 func (f *Fake) SetCreated(id int, t time.Time) {
 	f.mu.Lock()
@@ -174,6 +185,9 @@ func (f *Fake) Allocate(ctx context.Context, tpl string, hold bool) (int, error)
 	f.vms[f.nextID] = &VM{
 		ID: f.nextID, UID: f.uid, Name: m[1], State: state, Created: time.Now(),
 	}
+	if f.DefaultIP.IsValid() {
+		f.vms[f.nextID].IPs = []netip.Addr{f.DefaultIP}
+	}
 	f.Templates = append(f.Templates, tpl)
 	return f.nextID, nil
 }
@@ -210,6 +224,7 @@ func (f *Fake) Release(ctx context.Context, id int) error {
 	v.State, v.LCMState = StatePending, 0
 	if f.AutoRun {
 		v.State, v.LCMState = StateActive, LCMRunning
+		v.Started = time.Now()
 	}
 	return nil
 }

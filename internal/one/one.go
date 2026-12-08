@@ -55,6 +55,9 @@ type VM struct {
 	State    int
 	LCMState int
 	Created  time.Time
+	// Started is the RSTIME of the latest history record, when the VM last
+	// began running on a host; zero before it was ever deployed.
+	Started time.Time
 	// IPs are the addresses of every NIC (IP, IP6, IP6_GLOBAL, IP6_ULA).
 	IPs []netip.Addr
 }

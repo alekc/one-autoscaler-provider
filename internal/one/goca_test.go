@@ -38,6 +38,11 @@ const poolXML = `<VM_POOL>
       <NIC_ID><![CDATA[3]]></NIC_ID>
     </NIC>
   </TEMPLATE>
+  <HISTORY_RECORDS>
+    <HISTORY><SEQ>0</SEQ><RSTIME>1767268900</RSTIME></HISTORY>
+    <HISTORY><SEQ>1</SEQ><RSTIME>1767269000</RSTIME></HISTORY>
+    <HISTORY><SEQ>2</SEQ><RSTIME>0</RSTIME></HISTORY>
+  </HISTORY_RECORDS>
 </VM>
 <VM>
   <ID>43</ID><UID>7</UID><GID>1</GID><NAME>pool-a-x2</NAME>
@@ -69,5 +74,18 @@ func TestFromGocaNICAddresses(t *testing.T) {
 	}
 	if ips := fromGoca(&pool.VMs[1]).IPs; len(ips) != 0 {
 		t.Fatalf("VM without NICs: IPs = %v", ips)
+	}
+}
+
+func TestFromGocaStartedIsTheLatestRSTIME(t *testing.T) {
+	var pool vm.Pool
+	if err := xml.Unmarshal([]byte(poolXML), &pool); err != nil {
+		t.Fatal(err)
+	}
+	if got := fromGoca(&pool.VMs[0]).Started; got.Unix() != 1767269000 {
+		t.Fatalf("Started = %v, want unix 1767269000", got)
+	}
+	if got := fromGoca(&pool.VMs[1]).Started; !got.IsZero() {
+		t.Fatalf("a VM never deployed has Started %v, want zero", got)
 	}
 }
