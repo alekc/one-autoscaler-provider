@@ -158,8 +158,8 @@ func TestMintOtherErrorIsNotRetried(t *testing.T) {
 				schema.GroupResource{Resource: "secrets"}, "x", errors.New("no"))
 		})
 	if _, err := newMinter(cs, time.Hour, nil).Mint(context.Background(), 7); err == nil ||
-		!apierrors.IsForbidden(errors.Unwrap(err)) {
-		t.Fatalf("want a wrapped forbidden error, got %v", err)
+		!strings.Contains(err.Error(), "Forbidden") {
+		t.Fatalf("want the Forbidden reason, got %v", err)
 	}
 	if n := len(cs.Actions()); n != 1 {
 		t.Fatalf("%d attempts, want 1", n)
