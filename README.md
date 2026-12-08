@@ -75,19 +75,25 @@ is ACTIVE and RUNNING and has no Node with provider id `one://<id>`, it:
    certificate, as `talosctl --insecure` does, and classifies the answer:
    refused, timeout or reset is `not_ready` and is retried on the next tick; a
    TLS "certificate required" alert means the node already has a config
-   (`configured`) and is never pushed to again; only a completed handshake
-   with ALPN `h2` and no alert is maintenance mode; anything else is `error`
-   and is retried;
+   (`configured`) and is never pushed to again; a completed handshake with
+   ALPN `h2` and no alert in the read window is taken as maintenance mode (a
+   heuristic, not proof); anything else is `error` and is retried;
 3. only when the node answers in maintenance mode, mints the VM's bootstrap
    token if `--bootstrap-token-ttl` is set (once per VM, again only when less
    than the smaller of 5 minutes and half the TTL is left), patches the
-   worker config (`provider-id`, `cluster.token`), checks once more that the
-   VM is still running with the same address, is not being deleted and has no
-   Node, and calls `ApplyConfiguration` in mode `AUTO` with a 10 second
-   timeout. A delete landing after that check reaches only a VM going away.
+   worker config (`provider-id`, `cluster.token`), lists the Nodes again,
+   reads the VM once more (running, same address, not being deleted) and
+   calls `ApplyConfiguration` in mode `AUTO` with a 10 second timeout. The
+   probe connection is not reused: it is a raw TLS read that has used up
+   its window, the Talos client does its own handshake, and the probe
+   authenticates nothing anyway. The checks narrow the window between probe
+   and apply; they do not close it, and a delete after them reaches only a
+   VM going away.
 
 A reply lost after the node accepted the config is resolved by the next
-probe, which sees `configured`; the config is not sent twice. A restarted provider probes every running VM
+probe when the node has switched to mTLS and answers `configured`; then the
+config is not sent twice. A node that took the config and still answers in
+maintenance mode is sent it again, which it accepts. A restarted provider probes every running VM
 without a Node the same way, so it pushes only to VMs still in maintenance
 mode, and no second VM is created for one whose push was interrupted. The
 Allocate-to-Release window keeps its 0.4.0 behaviour (see Availability).
@@ -106,13 +112,18 @@ out `--provision-error-window`. That placeholder counts toward the target and
 can trigger cluster-autoscaler backoff for the group. A VM that got its config
 (pushed, or found already configured) and still has no Node is terminated the
 same way once 3 more minutes have passed. This is an autonomous
-`terminate-hard` path. It only acts on a VM younger than
-`--provision-error-window`: an older VM without a Node, for example after a
-restart, gets one warning and is never terminated. The VM and the Nodes are
-read before the lock, then it takes the lock shared with delete requests,
-rechecks membership and delete marks in memory and terminates. A VM that
-stays listed after an acknowledged terminate is retried, without a second
-placeholder. The log line is INFO, `worker config push timed out, vm
+`terminate-hard` path. It only acts on a VM created less than
+`--provision-error-window` ago (the creation time, not the start): an older
+VM without a Node, for example after a restart or a migration, gets one
+warning, is not probed again and is not counted as pending, but is still
+watched for its Node. The VM and the Nodes are read before the lock, then it
+takes the lock shared with delete requests. If that wait exceeds one second
+the verdict is dropped and decided again on the next tick; otherwise it
+rechecks membership, delete marks, the busy count and the age in memory and
+terminates. A VM this process already terminated and that is still listed
+after the delete mark expires is terminated again, whatever its age, with no
+second placeholder, and it is not counted in the target or the pending gauge.
+The log line is INFO, `worker config push timed out, vm
 terminated`, with the VM id and name. Startup refuses a configuration where
 `--placement-timeout` + `--config-push-timeout` + 3 minutes (the allowance for
 the node to join) exceeds `--provision-error-window`.
@@ -129,11 +140,13 @@ Things to know:
   and is terminated 3 minutes after the push timeout). A security group or
   firewall on port 50000 limits who can configure a node but does not
   authenticate the host; the provider does not close this.
-- Remote error messages from the node and from the Kubernetes API are not
-  logged; only the gRPC code or the status reason is.
+- Error text from the node's apid and from the Secret create is not logged
+  or wrapped: only the gRPC code, or a fixed category for known failure
+  reasons. A failed Node list is logged as client-go returned it.
 - A Node list through an external RBAC binding must grant `nodes` `list`.
-- The "an allocation is in progress" check is global: while any VM is being
-  allocated or rolled back, no push or push timeout runs.
+- The "an allocation is in progress" check is global and sampled: it is read
+  at the start of a tick and again under the lock before a terminate, so a
+  job that starts in between can overlap a push.
 - Port 50000 of the pool VMs is needed from the provider pod only before the
   node joins; once configured, a node demands a client certificate the
   provider does not have.

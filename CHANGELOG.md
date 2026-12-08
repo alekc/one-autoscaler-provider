@@ -7,17 +7,19 @@
 - `--worker-config-delivery=talos-api` (chart `workerConfigDelivery`): a new
   VM gets no `USER_DATA`, and once it runs the provider pushes the worker
   config to its Talos maintenance API on port 50000, as `talosctl apply-config
-  --insecure` does. Only a node that completes the handshake with ALPN `h2`
-  and sends no alert counts as in maintenance mode, and the bootstrap token
+  --insecure` does. A node that completes the handshake with ALPN `h2` and
+  sends no alert is taken as in maintenance mode, and the bootstrap token
   (optional, `--bootstrap-token-ttl`) is minted only then. A node that
   already demands a client certificate is left alone. IPv4 only. The default
   stays `user-data`.
 - `--config-push-timeout` (default `5m`, counted from the OpenNebula start
   time of the VM): a VM that got no config by then is terminated and replaced
   by a `one-config-push-failed` provision; a VM that got its config and never
-  joined goes 3 minutes later. Only a VM younger than
-  `--provision-error-window` is terminated; an older one gets one warning.
-  The placeholder counts toward the target and may cause autoscaler backoff.
+  joined goes 3 minutes later. Only a VM created less than
+  `--provision-error-window` ago is terminated; an older one gets one warning
+  and is left alone. A VM it terminated that stays listed is terminated again,
+  with no second placeholder and no count in the target. The placeholder
+  counts toward the target and may cause autoscaler backoff.
   The sum with `--placement-timeout` and a 3 minute join allowance must fit
   in `--provision-error-window`.
 - Metrics `one_autoscaler_config_pushes_total{result}` and
@@ -46,8 +48,8 @@
 
 ### Changed
 
-- Remote gRPC and Secret-create error messages are no longer logged or
-  wrapped; only the code or reason is.
+- Error text from the node's apid and from a failed token Secret create is
+  no longer logged or wrapped; only the gRPC code or a fixed category is.
 - The startup in `talos-api` mode needs the Node list RBAC and exits naming it
   when the first list fails.
 - The Go toolchain is pinned to go1.26.11 in both modules, and the image
