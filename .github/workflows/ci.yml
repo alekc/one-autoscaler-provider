@@ -110,12 +110,38 @@ jobs:
             --set clusterAutoscaler.cloudConfig.create=false \
             --set clusterAutoscaler.cloudConfig.tls.key= > /dev/null
           # talos-api with the network policy on and no talosAPI egress
-          expect_fail -f chart/ci-values-talosapi.yaml --set networkPolicy.talosAPI=null
-          # talos-api alone gives the pod the API token and the egress to it
+          expect_fail_msg() {
+            local want=$1; shift
+            local err
+            if err=$(helm template x "$c" -n ns "$@" 2>&1 > /dev/null); then
+              echo "render should have failed: $*"; exit 1
+            fi
+            grep -q -- "$want" <<<"$err" || {
+              echo "failure does not name the guard ($want): $err"; exit 1; }
+          }
+          expect_fail_msg "networkPolicy.talosAPI" -f chart/ci-values-talosapi.yaml \
+            --set networkPolicy.talosAPI=null
+          # the Talos API port is fixed
+          expect_fail_msg "50000" -f chart/ci-values-talosapi.yaml \
+            --set networkPolicy.talosAPI[0].port=50001
+          # talos-api: provider args, token mount and egress rules
           out=$(helm template x "$c" -n ns -f chart/ci-values-talosapi.yaml)
+          grep -q -- "--worker-config-delivery=talos-api" <<<"$out" || {
+            echo "missing the delivery arg"; exit 1; }
           grep -q "automountServiceAccountToken: true" <<<"$out" || {
             echo "talos-api must mount the ServiceAccount token"; exit 1; }
-          grep -q "remote-node" <<<"$out" || { echo "missing remote-node egress"; exit 1; }
+          cnp=$(helm template x "$c" -n ns -f chart/ci-values-talosapi.yaml \
+            -s templates/ciliumnetworkpolicy.yaml)
+          for want in "198.51.100.0/28" "198.51.100.16/29" '"50000"' kube-apiserver \
+            remote-node; do
+            grep -q -- "$want" <<<"$cnp" || { echo "policy lacks $want"; exit 1; }
+          done
+          # user-data mode renders neither the arg nor the talos egress
+          out=$(helm template x "$c" -n ns -f chart/ci-values.yaml)
+          if grep -q -- "--worker-config-delivery" <<<"$out" ||
+            grep -q "remote-node" <<<"$out"; then
+            echo "user-data mode renders talos-api settings"; exit 1
+          fi
           # create with the tls-* args but no cloudConfig.tls
           expect_fail -f chart/ci-values-mtls.yaml \
             --set clusterAutoscaler.cloudConfig.tls.cert= \
