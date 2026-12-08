@@ -93,7 +93,9 @@ is ACTIVE and RUNNING and has no Node with provider id `one://<id>`, it:
 A reply lost after the node accepted the config is resolved by the next
 probe when the node has switched to mTLS and answers `configured`; then the
 config is not sent twice. A node that took the config and still answers in
-maintenance mode is sent it again, which it accepts. A restarted provider probes every running VM
+maintenance mode is sent it again; only the fake backs that, the live
+behaviour is unverified, and the push timeout bounds the outcome. A
+restarted provider probes every running VM
 without a Node the same way, so it pushes only to VMs still in maintenance
 mode, and no second VM is created for one whose push was interrupted. The
 Allocate-to-Release window keeps its 0.4.0 behaviour (see Availability).
@@ -120,9 +122,12 @@ watched for its Node. The VM and the Nodes are read before the lock, then it
 takes the lock shared with delete requests. If that wait exceeds one second
 the verdict is dropped and decided again on the next tick; otherwise it
 rechecks membership, delete marks, the busy count and the age in memory and
-terminates. A VM this process already terminated and that is still listed
-after the delete mark expires is terminated again, whatever its age, with no
-second placeholder, and it is not counted in the target or the pending gauge.
+terminates. A VM this process already terminated, still listed and still
+RUNNING with no Node after the delete mark expires is terminated again,
+whatever its age, with no second placeholder. While its placeholder is
+listed the VM is not counted in the target or the pending gauge; once the
+placeholder is gone (deleted by cluster-autoscaler or expired) the VM counts
+again, including one that joined late or left RUNNING.
 The log line is INFO, `worker config push timed out, vm
 terminated`, with the VM id and name. Startup refuses a configuration where
 `--placement-timeout` + `--config-push-timeout` + 3 minutes (the allowance for

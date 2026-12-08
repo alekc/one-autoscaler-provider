@@ -17,9 +17,11 @@
   by a `one-config-push-failed` provision; a VM that got its config and never
   joined goes 3 minutes later. Only a VM created less than
   `--provision-error-window` ago is terminated; an older one gets one warning
-  and is left alone. A VM it terminated that stays listed is terminated again,
-  with no second placeholder and no count in the target. The placeholder
-  counts toward the target and may cause autoscaler backoff.
+  and is left alone. A VM it terminated that stays listed and RUNNING with no
+  Node is terminated again, with no second placeholder; it is not counted in
+  the target while its placeholder is listed, and counts again once that is
+  gone. The placeholder counts toward the target and may cause autoscaler
+  backoff.
   The sum with `--placement-timeout` and a 3 minute join allowance must fit
   in `--provision-error-window`.
 - Metrics `one_autoscaler_config_pushes_total{result}` and
