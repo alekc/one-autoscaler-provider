@@ -19,6 +19,8 @@ type Metrics struct {
 	BootstrapErrors     prometheus.Counter
 	Allocations         *prometheus.CounterVec
 	Terminations        *prometheus.CounterVec
+	ConfigPushes        *prometheus.CounterVec
+	ConfigPushPending   prometheus.Gauge
 }
 
 // NewMetrics creates the collectors and registers them when reg is not nil.
@@ -59,13 +61,19 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		Terminations: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "one_autoscaler_terminations_total",
 			Help: "VM terminations by result."}, []string{"result"}),
+		ConfigPushes: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "one_autoscaler_config_pushes_total",
+			Help: "Worker config push attempts by result: ok, not_ready, " +
+				"configured, error, timeout."}, []string{"result"}),
+		ConfigPushPending: g("one_autoscaler_config_push_pending",
+			"Running member VMs that have no Node and no worker config yet."),
 	}
 	if reg != nil {
 		reg.MustRegister(m.Target, m.Members, m.Queued, m.ForeignVMs,
 			m.OrphanLeases, m.FailedVMs, m.Placeholders, m.LastRefresh,
 			m.RefreshErrors, m.LeaseErrors, m.PlaceholderExpiries,
 			m.BootstrapMinted, m.BootstrapErrors,
-			m.Allocations, m.Terminations)
+			m.Allocations, m.Terminations, m.ConfigPushes, m.ConfigPushPending)
 	}
 	return m
 }

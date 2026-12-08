@@ -45,6 +45,12 @@ type settings struct {
 	BootstrapGroups []string
 }
 
+// needsKube reports whether any enabled feature calls the Kubernetes API.
+func (s *settings) needsKube() bool {
+	return s.NodeGC || s.BootstrapTTL > 0 || s.CSRApprove ||
+		s.Group.Delivery == provider.DeliveryTalosAPI
+}
+
 // flagSet registers flags whose defaults come from ONE_AUTOSCALER_<NAME>
 // (name upper-cased, dashes to underscores). Parse errors from the
 // environment are collected and reported together.
@@ -141,6 +147,11 @@ func parseSettings(args []string, env func(string) string, readFile func(string)
 	vmGroup := f.int("vm-group-id", 0, "VM group id (optional)")
 	vmRole := f.str("vm-group-role", "", "VM group role (with --vm-group-id)")
 	workerCfg := f.str("worker-config-file", "", "Talos worker machine config")
+	delivery := f.str("worker-config-delivery", provider.DeliveryUserData,
+		"how a new VM gets its worker config: user-data (OpenNebula USER_DATA) or "+
+			"talos-api (pushed to the Talos maintenance API once the VM runs)")
+	pushTimeout := f.dur("config-push-timeout", 5*time.Minute,
+		"talos-api: time after a VM starts before a VM without its config is terminated")
 	release := f.boolean("release", true,
 		"release new VMs from HOLD after the CONTEXT update (false leaves them on HOLD)")
 	placement := f.dur("placement-timeout", 5*time.Minute, "PENDING time before a VM is reported failed")
@@ -206,6 +217,7 @@ func parseSettings(args []string, env func(string) string, readFile func(string)
 		ExtraLabels: extra, PlacementTimeout: *placement, StaleBound: *stale,
 		CallTimeout: *callTimeout, ProvisionErrorWindow: *errWindow,
 		RefreshRPCTimeout: *refreshRPC,
+		Delivery:          *delivery, PushTimeout: *pushTimeout,
 	}
 	if err := s.Group.Validate(); err != nil {
 		errs = append(errs, err)

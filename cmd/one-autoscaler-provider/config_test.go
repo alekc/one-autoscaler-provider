@@ -282,3 +282,37 @@ func TestParseSettingsTokenNeedsPatchableConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestParseSettingsDelivery(t *testing.T) {
+	s, err := parseSettings(fullArgs(), noEnv, readOK)
+	if err != nil || s.Group.Delivery != "user-data" || s.needsKube() {
+		t.Fatalf("default must be user-data without the Kubernetes API: %v %+v", err, s)
+	}
+	s, err = parseSettings(append(fullArgs(), "--worker-config-delivery=talos-api"), noEnv, readOK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Group.Delivery != "talos-api" || s.Group.PushTimeout != 5*time.Minute || !s.needsKube() {
+		t.Fatalf("talos-api settings: %+v", s.Group)
+	}
+	for _, tc := range []struct{ name, arg, want string }{
+		{"unknown mode", "--worker-config-delivery=pigeon", "delivery"},
+		{"zero timeout", "--config-push-timeout=0s", "push timeout"},
+		{"budget over the window", "--config-push-timeout=9m", "provision error window"},
+	} {
+		args := append(fullArgs(), "--worker-config-delivery=talos-api", tc.arg)
+		if tc.name == "unknown mode" {
+			args = append(fullArgs(), tc.arg)
+		}
+		if _, err := parseSettings(args, noEnv, readOK); err == nil ||
+			!strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err %v, want %q", tc.name, err, tc.want)
+		}
+	}
+	env := func(k string) string {
+		return map[string]string{"ONE_AUTOSCALER_WORKER_CONFIG_DELIVERY": "talos-api"}[k]
+	}
+	if s, err = parseSettings(fullArgs(), env, readOK); err != nil || s.Group.Delivery != "talos-api" {
+		t.Fatalf("env delivery: %v %+v", err, s)
+	}
+}

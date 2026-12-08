@@ -26,26 +26,45 @@ import (
 	"github.com/alekc/one-autoscaler-provider/internal/one"
 	"github.com/alekc/one-autoscaler-provider/internal/provider"
 	"github.com/alekc/one-autoscaler-provider/internal/serve"
+	"github.com/alekc/one-autoscaler-provider/internal/talosapi"
 )
 
 const (
 	syncEvery = time.Minute
 	gcEvery   = 30 * time.Second
+	// pushEvery is how often new VMs are probed for the worker config push.
+	pushEvery = 10 * time.Second
 )
 
+// checkNodeList fails startup when the Node list is denied, since a push
+// without it could configure a VM that already joined.
+func checkNodeList(ctx context.Context, n provider.NodeLister, timeout time.Duration) error {
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if _, err := n.ProviderIDs(cctx); err != nil {
+		return fmt.Errorf("talos-api delivery needs the Node list RBAC "+
+			"(nodes: list): %w", err)
+	}
+	return nil
+}
+
 // coreClient returns the in-cluster client, the only cluster access. It is
-// needed by the Node GC, bootstrap token minting and the CSR approver.
+// needed by the Node GC, bootstrap tokens, the CSR approver and the config push.
 func coreClient() (kubernetes.Interface, error) {
 	rc, err := rest.InClusterConfig()
 	if err != nil {
 		return nil, fmt.Errorf(
-			"node gc, bootstrap tokens and csr approve need in-cluster config: %w", err)
+			"node gc, bootstrap tokens, csr approve and the config push need in-cluster config: %w", err)
 	}
 	rc.UserAgent = "one-autoscaler-provider"
 	return kubernetes.NewForConfig(rc)
 }
 
 func main() {
+	run := run
+	if len(os.Args) > 1 && os.Args[1] == "probe-talos" {
+		run = func() error { return probeTalos(os.Args[2:], os.Stdout) }
+	}
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "one-autoscaler-provider:", err)
 		os.Exit(1)
@@ -83,8 +102,15 @@ func run() error {
 	reg.MustRegister(collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	var kube kubernetes.Interface
-	if cfg.NodeGC || cfg.BootstrapTTL > 0 || cfg.CSRApprove {
+	if cfg.needsKube() {
 		if kube, err = coreClient(); err != nil {
+			return err
+		}
+	}
+	if cfg.Group.Delivery == provider.DeliveryTalosAPI {
+		cfg.Group.Maintenance = &talosapi.Client{}
+		cfg.Group.Nodes = provider.NewNodeLister(kube.CoreV1().Nodes())
+		if err := checkNodeList(ctx, cfg.Group.Nodes, cfg.Group.CallTimeout); err != nil {
 			return err
 		}
 	}
@@ -119,14 +145,41 @@ func run() error {
 	}
 	log.Info("serving", "listen", cfg.Listen, "uid", uid, "mtls", tc != nil,
 		"node_gc", gc != nil, "bootstrap_token_ttl", cfg.BootstrapTTL.String(),
-		"csr_approve", approver != nil)
+		"csr_approve", approver != nil, "worker_config_delivery", cfg.Group.Delivery)
 
 	ctx, cancelAll := context.WithCancel(ctx)
 	defer cancelAll()
 	var wg sync.WaitGroup
-	// One slot per spawn below, so no sender blocks before wg.Done.
-	errc := make(chan error, 5)
-	spawn := func(f func() error) {
+	jobs := []func() error{
+		func() error { srv.Run(ctx); return nil },
+		func() error {
+			t := time.NewTicker(syncEvery)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return nil
+				case <-t.C:
+					if err := srv.Sync(ctx); err != nil {
+						log.Warn("periodic listing failed", "err", err)
+					}
+				}
+			}
+		},
+		func() error { return serve.Metrics(ctx, cfg.MetricsListen, reg, log) },
+	}
+	if gc != nil {
+		jobs = append(jobs, func() error { gc.Run(ctx, gcEvery); return nil })
+	}
+	if approver != nil {
+		jobs = append(jobs, func() error { approver.Run(ctx); return nil })
+	}
+	if cfg.Group.Delivery == provider.DeliveryTalosAPI {
+		jobs = append(jobs, func() error { srv.RunPusher(ctx, pushEvery); return nil })
+	}
+	// One slot per job, so no sender blocks before wg.Done.
+	errc := make(chan error, len(jobs))
+	for _, f := range jobs {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -136,28 +189,6 @@ func run() error {
 			}
 			errc <- err
 		}()
-	}
-	spawn(func() error { srv.Run(ctx); return nil })
-	spawn(func() error {
-		t := time.NewTicker(syncEvery)
-		defer t.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-t.C:
-				if err := srv.Sync(ctx); err != nil {
-					log.Warn("periodic listing failed", "err", err)
-				}
-			}
-		}
-	})
-	spawn(func() error { return serve.Metrics(ctx, cfg.MetricsListen, reg, log) })
-	if gc != nil {
-		spawn(func() error { gc.Run(ctx, gcEvery); return nil })
-	}
-	if approver != nil {
-		spawn(func() error { approver.Run(ctx); return nil })
 	}
 	errs := []error{serve.GRPC(ctx, lis, srv, tc)}
 	cancelAll()

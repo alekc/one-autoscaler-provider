@@ -84,12 +84,20 @@ type Server struct {
 	// misses counts, per watched VM id, successful listings in a row that
 	// lacked it (see gone.go).
 	misses map[int]int
+
+	// pushMu guards the per-VM push state (push.go).
+	pushMu  sync.Mutex
+	pushes  map[int]*pushVM
+	pushing map[int]bool
 }
 
 // New builds a server. uid is the OpenNebula user the client runs as.
 func New(cfg Config, client one.Client, uid int, log *slog.Logger, m *Metrics) (*Server, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
+	}
+	if cfg.talosAPI() && (cfg.Maintenance == nil || cfg.Nodes == nil) {
+		return nil, errors.New("talos-api delivery needs a maintenance client and a Node lister")
 	}
 	if log == nil {
 		log = slog.Default()
@@ -101,6 +109,7 @@ func New(cfg Config, client one.Client, uid int, log *slog.Logger, m *Metrics) (
 		cfg: cfg, one: client, uid: uid, log: log, m: m, now: time.Now,
 		snapshot: map[int]one.VM{}, local: map[int]one.VM{},
 		deleting: map[int]time.Time{}, misses: map[int]int{},
+		pushes: map[int]*pushVM{}, pushing: map[int]bool{},
 		refreshSem: make(chan struct{}, 1), wake: make(chan struct{}, 1),
 		// Seeded from the clock so a restart does not reuse placeholder ids.
 		failedSeq: int(time.Now().Unix() % 1_000_000_000),
@@ -749,9 +758,14 @@ func (s *Server) handleJob(ctx context.Context) {
 }
 
 // configure mints the VM's bootstrap token when enabled, sets the user data
-// of a HOLD VM and releases it unless KeepOnHold is set. It returns the
-// failing step.
+// of a HOLD VM and releases it unless KeepOnHold is set. With delivery by
+// push it only releases. It returns the failing step.
 func (s *Server) configure(id int, call func() (context.Context, context.CancelFunc)) (string, error) {
+	if s.cfg.talosAPI() {
+		// The config is pushed once the VM runs (push.go): nothing to mint
+		// or write here.
+		return s.release(id, call)
+	}
 	token := ""
 	if s.cfg.Tokens != nil {
 		cctx, cancel := call()
@@ -774,11 +788,16 @@ func (s *Server) configure(id int, call func() (context.Context, context.CancelF
 	if err != nil {
 		return "update context of", err
 	}
+	return s.release(id, call)
+}
+
+// release moves a HOLD VM to PENDING unless KeepOnHold is set.
+func (s *Server) release(id int, call func() (context.Context, context.CancelFunc)) (string, error) {
 	if s.cfg.KeepOnHold {
 		return "", nil
 	}
-	cctx, cancel = call()
-	err = s.one.Release(cctx, id)
+	cctx, cancel := call()
+	err := s.one.Release(cctx, id)
 	cancel()
 	if err != nil {
 		return "release", err

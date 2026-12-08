@@ -20,6 +20,10 @@ func contextTemplate(userData string) string {
 		"  USER_DATA=%s ]\n", quote(userData))
 }
 
+// bareContextTemplate is the CONTEXT of a VM that gets its config by push:
+// no USER_DATA key at all, so OpenNebula never holds the config.
+const bareContextTemplate = "CONTEXT=[\n  NETWORK=\"YES\",\n  SET_HOSTNAME=\"$NAME\" ]\n"
+
 // allocateTemplate renders the VM template for one worker. It carries only
 // attributes a non-admin user may set.
 func (c *Config) allocateTemplate(name string) string {
@@ -41,6 +45,10 @@ func (c *Config) allocateTemplate(name string) string {
 	if c.VMGroup > 0 {
 		fmt.Fprintf(&b, "VMGROUP=[ VMGROUP_ID=\"%d\", ROLE=%s ]\n", c.VMGroup, quote(c.VMRole))
 	}
-	b.WriteString(contextTemplate(placeholderUserData))
+	if c.talosAPI() {
+		b.WriteString(bareContextTemplate)
+	} else {
+		b.WriteString(contextTemplate(placeholderUserData))
+	}
 	return b.String()
 }

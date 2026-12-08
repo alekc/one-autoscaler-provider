@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"regexp"
 	"strings"
 	"time"
@@ -13,8 +14,34 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/alekc/one-autoscaler-provider/internal/bootstrap"
+	"github.com/alekc/one-autoscaler-provider/internal/talosapi"
 	"github.com/alekc/one-autoscaler-provider/internal/userdata"
 )
+
+// How a new VM gets its Talos worker config.
+const (
+	// DeliveryUserData puts the config in the VM's USER_DATA (the default).
+	DeliveryUserData = "user-data"
+	// DeliveryTalosAPI pushes the config to the Talos maintenance API of the
+	// running VM, so OpenNebula never holds it.
+	DeliveryTalosAPI = "talos-api"
+)
+
+// joinMargin is the time kept after the push timeout for a pushed VM to
+// join before the provision error window ends.
+const joinMargin = 3 * time.Minute
+
+// Maintenance probes and configures a Talos node (talosapi.Client).
+type Maintenance interface {
+	Probe(ctx context.Context, ip netip.Addr) (talosapi.Class, error)
+	Apply(ctx context.Context, ip netip.Addr, config []byte) error
+}
+
+// NodeLister returns the VM ids of the Nodes the cluster has, read from
+// Spec.ProviderID. An error means the list is unknown, never empty.
+type NodeLister interface {
+	ProviderIDs(ctx context.Context) (map[int]bool, error)
+}
 
 // TokenMinter creates the bootstrap token of one VM.
 type TokenMinter interface {
@@ -52,6 +79,14 @@ type Config struct {
 	// KeepOnHold leaves a new VM on HOLD after its CONTEXT update, so the
 	// CONTEXT can be inspected before anything boots.
 	KeepOnHold bool
+	// Delivery is DeliveryUserData (or empty) or DeliveryTalosAPI.
+	Delivery string
+	// PushTimeout bounds how long after a VM starts its config may still be
+	// pending (DeliveryTalosAPI).
+	PushTimeout time.Duration
+	// Maintenance and Nodes are required for DeliveryTalosAPI.
+	Maintenance Maintenance
+	Nodes       NodeLister
 	// Tokens, when set, mints a bootstrap token for each new VM and puts it
 	// in cluster.token. Nil leaves cluster.token as the worker config has it.
 	Tokens TokenMinter
@@ -94,6 +129,9 @@ func reservedKey(key string) bool {
 
 // maxRefreshRPCTimeout is cluster-autoscaler's default grpc_timeout.
 const maxRefreshRPCTimeout = 5 * time.Second
+
+// talosAPI reports delivery by push to the Talos maintenance API.
+func (c *Config) talosAPI() bool { return c.Delivery == DeliveryTalosAPI }
 
 // Validate rejects a config with a missing identity value or a bad range.
 func (c *Config) Validate() error {
@@ -176,10 +214,32 @@ func (c *Config) Validate() error {
 		bad("refresh rpc timeout %s must be under %s", c.RefreshRPCTimeout,
 			maxRefreshRPCTimeout)
 	}
+	switch c.Delivery {
+	case "", DeliveryUserData:
+	case DeliveryTalosAPI:
+		c.validatePush(bad)
+	default:
+		bad("worker config delivery %q must be %q or %q", c.Delivery,
+			DeliveryUserData, DeliveryTalosAPI)
+	}
 	if len(errs) == 0 {
 		if _, err := c.templateNode(); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// validatePush checks the timeouts pushing the config needs.
+func (c *Config) validatePush(bad func(string, ...any)) {
+	if c.PushTimeout <= 0 {
+		bad("config push timeout must be > 0")
+		return
+	}
+	if c.PlacementTimeout > 0 && c.ProvisionErrorWindow > 0 &&
+		c.PlacementTimeout+c.PushTimeout+joinMargin > c.ProvisionErrorWindow {
+		bad("placement timeout %s + config push timeout %s + join margin %s "+
+			"must not exceed the provision error window %s",
+			c.PlacementTimeout, c.PushTimeout, joinMargin, c.ProvisionErrorWindow)
+	}
 }
