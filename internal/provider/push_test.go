@@ -382,14 +382,50 @@ func TestCertificateRequiredMeansConfiguredAndNoPush(t *testing.T) {
 	}
 }
 
-func TestConfiguredVMIsNotTerminatedForAMissingPush(t *testing.T) {
+func TestConfiguredVMThatNeverJoinsIsTerminatedAfterTheJoinMargin(t *testing.T) {
 	pe := newPushEnv(t, true)
 	id := pe.create()
 	pe.tick()
-	pe.now = pe.now.Add(time.Hour)
+	// Past the push timeout but inside the join margin: it may still join.
+	pe.f.SetStarted(id, pe.now.Add(-6*time.Minute))
 	pe.tick()
 	if !pe.f.Has(id) || pe.f.Count("terminate") != 0 {
-		t.Fatal("a configured VM was terminated for a missing push")
+		t.Fatal("a configured VM was terminated inside the join margin")
+	}
+	pe.f.SetStarted(id, pe.now.Add(-9*time.Minute))
+	pe.tick()
+	pe.tick()
+	if pe.f.Has(id) || pe.f.Count("terminate") != 1 {
+		t.Fatalf("present=%v terminates=%d, want one terminate", pe.f.Has(id), pe.f.Count("terminate"))
+	}
+	pe.s.mu.Lock()
+	n := len(pe.s.failed)
+	pe.s.mu.Unlock()
+	if n != 1 || len(pe.talos.Applies()) != 0 {
+		t.Fatalf("placeholders=%d applies=%d", n, len(pe.talos.Applies()))
+	}
+}
+
+func TestConfiguredVMWithANodeIsNeverTerminated(t *testing.T) {
+	pe := newPushEnv(t, true)
+	id := pe.create()
+	pe.tick()
+	pe.f.SetStarted(id, pe.now.Add(-time.Hour))
+	pe.nodes.join(id)
+	pe.tick()
+	if !pe.f.Has(id) || pe.f.Count("terminate") != 0 {
+		t.Fatal("a joined VM was terminated")
+	}
+}
+
+func TestPushedVMThatNeverJoinsIsTerminatedAfterTheJoinMargin(t *testing.T) {
+	pe := newPushEnv(t, false)
+	id := pe.create()
+	pe.tick() // pushed
+	pe.f.SetStarted(id, pe.now.Add(-9*time.Minute))
+	pe.tick()
+	if pe.f.Has(id) || pe.f.Count("terminate") != 1 {
+		t.Fatalf("present=%v terminates=%d", pe.f.Has(id), pe.f.Count("terminate"))
 	}
 }
 

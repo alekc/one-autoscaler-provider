@@ -32,8 +32,11 @@ const (
 
 // pushVM is what this process knows about the config push of one VM.
 type pushVM struct {
-	// done: the config was pushed, the node already has one, or it joined.
-	done       bool
+	// settled: the config was pushed or the node already has one, so it is
+	// neither probed nor pushed to again. It may still miss its join.
+	settled bool
+	// joined: the VM has a Node; nothing more to do for it.
+	joined     bool
 	classified bool // the first probe was logged
 	token      string
 	tokenExp   time.Time
@@ -93,7 +96,7 @@ func (s *Server) pushCandidates() (cands []one.VM, busy bool) {
 	}
 	kept := out[:0]
 	for _, v := range out {
-		if st := s.pushes[v.ID]; st == nil || !st.done {
+		if st := s.pushes[v.ID]; st == nil || !st.joined {
 			kept = append(kept, v)
 		}
 	}
@@ -102,12 +105,12 @@ func (s *Server) pushCandidates() (cands []one.VM, busy bool) {
 	return kept, busy
 }
 
-// setPending sets the gauge to the candidates that are still not done.
+// setPending sets the gauge to the candidates still without their config.
 func (s *Server) setPending(cands []one.VM) {
 	s.pushMu.Lock()
 	n := 0
 	for _, v := range cands {
-		if st := s.pushes[v.ID]; st == nil || !st.done {
+		if st := s.pushes[v.ID]; st == nil || !(st.settled || st.joined) {
 			n++
 		}
 	}
@@ -152,10 +155,18 @@ func (s *Server) setPushing(id int, on bool) {
 	}
 }
 
-func (s *Server) markPushDone(id int) {
+func (s *Server) markSettled(id int) {
 	st := s.pushState(id)
 	s.pushMu.Lock()
-	st.done = true
+	st.settled = true
+	st.token = ""
+	s.pushMu.Unlock()
+}
+
+func (s *Server) markJoined(id int) {
+	st := s.pushState(id)
+	s.pushMu.Lock()
+	st.joined, st.settled = true, true
 	st.token = ""
 	s.pushMu.Unlock()
 }
@@ -200,20 +211,30 @@ func (s *Server) pushOne(ctx context.Context, c one.VM) bool {
 		return false
 	}
 	if joined {
-		s.markPushDone(v.ID)
+		s.markJoined(v.ID)
+		return true
+	}
+	st := s.pushState(v.ID)
+	s.pushMu.Lock()
+	settled := st.settled
+	s.pushMu.Unlock()
+	if settled {
+		// Pushed or configured: only a missing join can still end it.
+		if s.pastStart(v, s.cfg.PushTimeout+joinMargin) {
+			return s.pushTimeout(ctx, v, ip, true)
+		}
 		return true
 	}
 	s.setPushing(v.ID, true)
 	class, perr := s.probe(ctx, v, ip)
 	s.setPushing(v.ID, false)
 
-	timedOut := !v.Started.IsZero() && s.now().Sub(v.Started) > s.cfg.PushTimeout
 	switch {
 	case class == talosapi.Configured:
 		s.m.ConfigPushes.WithLabelValues(pushConfigured).Inc()
-		s.markPushDone(v.ID)
-	case timedOut:
-		return s.pushTimeout(ctx, v, ip)
+		s.markSettled(v.ID)
+	case s.pastStart(v, s.cfg.PushTimeout):
+		return s.pushTimeout(ctx, v, ip, false)
 	case class == talosapi.NotReady:
 		s.m.ConfigPushes.WithLabelValues(pushNotReady).Inc()
 	case class == talosapi.Failed:
@@ -225,6 +246,12 @@ func (s *Server) pushOne(ctx context.Context, c one.VM) bool {
 		s.setPushing(v.ID, false)
 	}
 	return true
+}
+
+// pastStart reports a VM that started longer ago than d. A VM with no
+// recorded start never counts, so it is not terminated on a guess.
+func (s *Server) pastStart(v one.VM, d time.Duration) bool {
+	return !v.Started.IsZero() && s.now().Sub(v.Started) > d
 }
 
 func (s *Server) hasNode(ctx context.Context, id int) (bool, error) {
@@ -305,14 +332,15 @@ func (s *Server) pushConfig(ctx context.Context, v one.VM, ip netip.Addr) {
 		return
 	}
 	s.m.ConfigPushes.WithLabelValues(pushOK).Inc()
-	s.markPushDone(v.ID)
+	s.markSettled(v.ID)
 	s.log.Info("worker config pushed", "id", v.ID, "name", v.Name, "ip", ip.String())
 }
 
-// pushTimeout terminates a VM whose config never went out in time. It runs
-// under mutMu, re-reads the VM and the Nodes, and records a placeholder only
-// when the terminate succeeded. It returns false when the Node list failed.
-func (s *Server) pushTimeout(ctx context.Context, c one.VM, ip netip.Addr) bool {
+// pushTimeout terminates a VM whose config never went out in time, or whose
+// node got one and never joined (settled). It runs under mutMu, re-reads the
+// VM and the Nodes, and records a placeholder only when the terminate
+// succeeded. It returns false when the Node list failed.
+func (s *Server) pushTimeout(ctx context.Context, c one.VM, ip netip.Addr, settled bool) bool {
 	s.mutMu.Lock()
 	defer s.mutMu.Unlock()
 	v, ok := s.liveVM(ctx, c.ID, ip)
@@ -331,7 +359,7 @@ func (s *Server) pushTimeout(ctx context.Context, c one.VM, ip netip.Addr) bool 
 		return false
 	}
 	if joined {
-		s.markPushDone(v.ID)
+		s.markJoined(v.ID)
 		return true
 	}
 	if err := s.terminateCall(ctx, v.ID); err != nil {
@@ -341,8 +369,13 @@ func (s *Server) pushTimeout(ctx context.Context, c one.VM, ip netip.Addr) bool 
 	}
 	s.mu.Lock()
 	s.markDeletedLocked(v.ID)
-	s.addPlaceholderLocked(errClassOther, "one-config-push-failed", fmt.Errorf(
-		"no worker config reached vm %d within %s of its start", v.ID, s.cfg.PushTimeout))
+	cause := fmt.Errorf("no worker config reached vm %d within %s of its start",
+		v.ID, s.cfg.PushTimeout)
+	if settled {
+		cause = fmt.Errorf("vm %d did not join within %s of its start", v.ID,
+			s.cfg.PushTimeout+joinMargin)
+	}
+	s.addPlaceholderLocked(errClassOther, "one-config-push-failed", cause)
 	s.gaugesLocked()
 	s.mu.Unlock()
 	s.pushMu.Lock()
