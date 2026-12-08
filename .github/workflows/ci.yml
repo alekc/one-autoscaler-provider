@@ -121,9 +121,17 @@ jobs:
           }
           expect_fail_msg "networkPolicy.talosAPI" -f chart/ci-values-talosapi.yaml \
             --set networkPolicy.talosAPI=null
-          # the Talos API port is fixed
+          # selecting only the policy still fails: the shared validation runs
+          # first, so the policy's own guard cannot be seen alone
+          expect_fail_msg "needs networkPolicy.talosAPI" \
+            -f chart/ci-values-talosapi.yaml --set networkPolicy.talosAPI=null \
+            -s templates/ciliumnetworkpolicy.yaml
+          # the Talos API port is fixed in talos-api mode only
           expect_fail_msg "50000" -f chart/ci-values-talosapi.yaml \
             --set networkPolicy.talosAPI[0].port=50001
+          helm template x "$c" -n ns -f chart/ci-values.yaml \
+            --set networkPolicy.talosAPI[0].cidr=198.51.100.0/28 \
+            --set networkPolicy.talosAPI[0].port=50001 > /dev/null
           # talos-api: provider args, token mount and egress rules
           out=$(helm template x "$c" -n ns -f chart/ci-values-talosapi.yaml)
           grep -q -- "--worker-config-delivery=talos-api" <<<"$out" || {
