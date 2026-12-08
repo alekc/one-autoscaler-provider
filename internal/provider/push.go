@@ -110,7 +110,7 @@ func (s *Server) setPending(cands []one.VM) {
 	s.pushMu.Lock()
 	n := 0
 	for _, v := range cands {
-		if st := s.pushes[v.ID]; st == nil || !(st.settled || st.joined) {
+		if st := s.pushes[v.ID]; st == nil || (!st.settled && !st.joined) {
 			n++
 		}
 	}
