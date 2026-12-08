@@ -89,10 +89,10 @@ type Server struct {
 	pushMu sync.Mutex
 	pushes map[int]*pushVM
 
-	// expired holds the VMs the push timeout already terminated. They are
-	// kept out of the target, since a failed provision stands for them. Guarded
-	// by mu.
-	expired map[int]bool
+	// expired maps a VM the push timeout terminated to the id of the failed
+	// provision standing for it. The VM is kept out of the target only while
+	// that placeholder is still in failed. Guarded by mu.
+	expired map[int]string
 	// lockWait is the longest the push timeout waits for mutMu before it
 	// drops its verdict. beforeMut, when set, runs just before a mutMu
 	// acquisition in the timeout and in DeleteNodes (a test checkpoint).
@@ -119,7 +119,7 @@ func New(cfg Config, client one.Client, uid int, log *slog.Logger, m *Metrics) (
 		snapshot: map[int]one.VM{}, local: map[int]one.VM{},
 		deleting: map[int]time.Time{}, misses: map[int]int{},
 		pushes:     map[int]*pushVM{},
-		expired:    map[int]bool{},
+		expired:    map[int]string{},
 		lockWait:   time.Second,
 		refreshSem: make(chan struct{}, 1), wake: make(chan struct{}, 1),
 		// Seeded from the clock so a restart does not reuse placeholder ids.
@@ -205,11 +205,26 @@ func (s *Server) liveLocked(v one.VM, now time.Time) bool {
 	return !s.deletingLocked(v.ID, now) && !v.Terminating()
 }
 
+// stoodForLocked reports a VM the push timeout terminated whose failed
+// provision is still listed, so the placeholder already counts for it.
+func (s *Server) stoodForLocked(id int) bool {
+	pid, ok := s.expired[id]
+	if !ok {
+		return false
+	}
+	for _, p := range s.failed {
+		if p.id == pid {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) targetLocked() int {
 	now := s.now()
 	n := s.queued + s.inflight + len(s.failed)
 	for _, v := range s.membersLocked() {
-		if s.liveLocked(v, now) && !s.expired[v.ID] {
+		if s.liveLocked(v, now) && !s.stoodForLocked(v.ID) {
 			n++
 		}
 	}

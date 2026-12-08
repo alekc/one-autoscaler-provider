@@ -151,7 +151,7 @@ func (s *Server) setPending(cands []one.VM) {
 	s.mu.Lock()
 	n := 0
 	for _, v := range open {
-		if !s.deletingLocked(v.ID, now) && !s.expired[v.ID] && !s.tooOld(v) {
+		if !s.deletingLocked(v.ID, now) && !s.stoodForLocked(v.ID) && !s.tooOld(v) {
 			n++
 		}
 	}
@@ -297,7 +297,7 @@ func (s *Server) pushOne(ctx context.Context, c one.VM) bool {
 		return true
 	}
 	s.mu.Lock()
-	again := s.expired[v.ID]
+	_, again := s.expired[v.ID]
 	s.mu.Unlock()
 	if again {
 		// Terminated by this process, yet still listed: ask again.
@@ -504,15 +504,16 @@ func (s *Server) expire(ctx context.Context, c one.VM, settled, retry bool) bool
 	}
 	s.mu.Lock()
 	s.markDeletedLocked(v.ID)
-	first := !s.expired[v.ID]
+	_, again := s.expired[v.ID]
+	first := !again
 	if first {
-		s.expired[v.ID] = true
 		cause := fmt.Errorf("no worker config reached vm %d within %s of its start",
 			v.ID, s.cfg.PushTimeout)
 		if settled {
 			cause = fmt.Errorf("vm %d did not join within %s of its start", v.ID, deadline)
 		}
 		s.addPlaceholderLocked(errClassOther, "one-config-push-failed", cause)
+		s.expired[v.ID] = s.failed[len(s.failed)-1].id
 	}
 	s.gaugesLocked()
 	s.mu.Unlock()

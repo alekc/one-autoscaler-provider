@@ -889,7 +889,9 @@ func TestNoSecondPlaceholderAfterTheDeleteMarkExpires(t *testing.T) {
 	pe.f.KeepOnTerminate = true // an acked terminate, the VM stays listed
 	id := pe.timedOutVM()
 	pe.tick()
-	pe.now = pe.now.Add(deletingBound + time.Minute) // past the window too
+	pe.now = pe.now.Add(deletingBound + time.Minute)
+	// Created 20 minutes ago: past the 15 minute window, so only a retry acts.
+	pe.f.SetCreated(id, pe.now.Add(-20*time.Minute))
 	pe.sync()
 	pe.s.mu.Lock()
 	target := pe.s.targetLocked()
@@ -911,6 +913,80 @@ func TestNoSecondPlaceholderAfterTheDeleteMarkExpires(t *testing.T) {
 	}
 	if g := testutil.ToFloat64(pe.s.m.ConfigPushPending); g != 0 {
 		t.Fatalf("pending gauge = %v, want 0", g)
+	}
+}
+
+// ackedButKept builds a VM whose timeout terminate was acknowledged but not
+// carried out, then lets the delete mark run out.
+func (pe *pushEnv) ackedButKept() int {
+	pe.f.KeepOnTerminate = true
+	id := pe.timedOutVM()
+	pe.tick()
+	pe.now = pe.now.Add(deletingBound + time.Minute)
+	pe.sync()
+	return id
+}
+
+func (pe *pushEnv) target1() (target, placeholders int) {
+	pe.s.mu.Lock()
+	defer pe.s.mu.Unlock()
+	return pe.s.targetLocked(), len(pe.s.failed)
+}
+
+func TestListedVMCountsAgainOncePlaceholderIsDeletedByTheAutoscaler(t *testing.T) {
+	pe := newPushEnv(t, false)
+	id := pe.ackedButKept()
+	pe.nodes.join(id) // joins after the terminate: never retried
+	pe.tick()
+	if n, p := pe.target1(); n != 1 || p != 1 {
+		t.Fatalf("target=%d placeholders=%d while the placeholder stands, want 1 and 1", n, p)
+	}
+	pe.s.mu.Lock()
+	var pid string
+	for _, f := range pe.s.failed {
+		pid = f.id
+	}
+	pe.s.dropPlaceholdersLocked(map[string]bool{pid: true})
+	pe.s.mu.Unlock()
+	if n, p := pe.target1(); n != 1 || p != 0 {
+		t.Fatalf("target=%d placeholders=%d after the delete, want the VM counted: 1 and 0", n, p)
+	}
+	pe.tick()
+	if n, p := pe.target1(); n != 1 || p != 0 {
+		t.Fatalf("target=%d placeholders=%d after another tick, want 1 and 0", n, p)
+	}
+}
+
+func TestListedVMCountsAgainOncePlaceholderExpires(t *testing.T) {
+	pe := newPushEnv(t, false)
+	id := pe.ackedButKept()
+	pe.nodes.join(id)
+	pe.now = pe.now.Add(placeholderTTL + time.Minute)
+	pe.s.mu.Lock()
+	pe.s.expirePlaceholdersLocked(pe.now)
+	pe.s.mu.Unlock()
+	if n, p := pe.target1(); n != 1 || p != 0 {
+		t.Fatalf("target=%d placeholders=%d after the TTL, want 1 and 0", n, p)
+	}
+}
+
+func TestListedVMThatLeavesRunningCountsAgainOncePlaceholderIsGone(t *testing.T) {
+	pe := newPushEnv(t, false)
+	id := pe.ackedButKept()
+	pe.f.Set(id, one.StateActive, one.LCMUnknown) // not RUNNING: never retried
+	pe.sync()
+	pe.tick()
+	if n, p := pe.target1(); n != 1 || p != 1 {
+		t.Fatalf("target=%d placeholders=%d, want 1 and 1", n, p)
+	}
+	pe.s.mu.Lock()
+	pe.s.failed = nil
+	pe.s.mu.Unlock()
+	if n, _ := pe.target1(); n != 1 {
+		t.Fatalf("target=%d with the placeholder gone, want the VM counted", n)
+	}
+	if pe.pushes("timeout") != 1 {
+		t.Fatalf("timeouts = %d, want 1", pe.pushes("timeout"))
 	}
 }
 
@@ -1068,8 +1144,6 @@ func TestAddressAppearingDuringTheTimeoutCheckDiscardsIt(t *testing.T) {
 		t.Fatal("terminated although an address appeared")
 	}
 }
-
-// waitFor receives from ch within a bound or fails the test.
 
 func TestRemoteApplyMessageAndTokenNeverReachTheLogs(t *testing.T) {
 	pe := newPushEnv(t, false)
