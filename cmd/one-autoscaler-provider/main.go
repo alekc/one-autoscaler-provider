@@ -48,8 +48,8 @@ func checkNodeList(ctx context.Context, n provider.NodeLister, timeout time.Dura
 	return nil
 }
 
-// coreClient returns the in-cluster client, the only cluster access. It is
-// needed by the Node GC, bootstrap tokens, the CSR approver and the config push.
+// coreClient returns the in-cluster client, the only cluster access. The Node
+// GC, bootstrap tokens, the CSR approver and the config push need it.
 func coreClient() (kubernetes.Interface, error) {
 	rc, err := rest.InClusterConfig()
 	if err != nil {

@@ -23,11 +23,9 @@ existingSecrets:
   # Key: worker.yaml (Talos worker machine config).
   worker: ""
 
-# How a new VM gets its Talos worker config. user-data writes it into the
-# VM's OpenNebula USER_DATA, so OpenNebula keeps it (also in the records of
-# deleted VMs). talos-api leaves USER_DATA out and pushes the config to the
-# Talos maintenance API on port 50000 once the VM runs. talos-api needs the
-# Node list RBAC and, with networkPolicy.enabled, networkPolicy.talosAPI.
+# user-data writes the worker config into the VM's USER_DATA, which
+# OpenNebula keeps for good. talos-api pushes it to the Talos API on port
+# 50000 instead; it needs the Node list RBAC (see the chart README).
 workerConfigDelivery: user-data
 
 # Provider flags without the leading dashes, rendered as --key=value; the
@@ -123,10 +121,9 @@ networkPolicy:
   xmlrpc: []
     # - cidr: 192.0.2.10/32
     #   port: 2633
-  # The pool VMs' Talos API (workerConfigDelivery=talos-api): CIDRs that
-  # cover the reservation addresses, port 50000. Also allows egress to
-  # remote-node on these ports, for an address reused before its old Node
-  # is gone. Required when talos-api and networkPolicy.enabled.
+
+  # Pool VMs' Talos API, required for workerConfigDelivery=talos-api: CIDRs
+  # that cover the reservation, port 50000. Also adds remote-node egress.
   talosAPI: []
     # - cidr: 192.0.2.0/28
     #   port: 50000

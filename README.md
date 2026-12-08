@@ -91,10 +91,12 @@ works in the distroless image through
 
 The push timeout, `--config-push-timeout` (default `5m`), counts from the
 OpenNebula history start time (RSTIME) of the VM, so a restart does not reset
-it. A VM that has no Node, is not known to be configured and got no config
-by then is terminated with `terminate-hard` and replaced in the target by a
-failed provision (`one-config-push-failed`), so cluster-autoscaler retries
-instead of waiting out `--provision-error-window`. This is an autonomous
+it. A VM that has no Node and got no config by then is terminated with
+`terminate-hard` and replaced in the target by a failed provision
+(`one-config-push-failed`), so cluster-autoscaler retries instead of waiting
+out `--provision-error-window`. A VM that got its config (pushed, or found
+already configured) and still has no Node is terminated the same way once 3
+more minutes have passed. This is an autonomous
 `terminate-hard` path: it runs under the same lock as delete requests, only
 on a tick with a successful Node list, and re-reads the VM, the Nodes and the
 delete marks first. The log line is INFO, `worker config push timed out, vm
@@ -111,8 +113,8 @@ Things to know:
   is not known in advance. A host that answers on the VM's address during the
   push window receives the worker config and a fresh bootstrap token, and
   anyone reaching port 50000 first can configure the VM (it then never joins
-  and is terminated by the push timeout). Restricting port 50000 on the pool
-  network is the way to close this; the provider does not.
+  and is terminated 3 minutes after the push timeout). Restricting port
+  50000 on the pool network is the way to close this; the provider does not.
 - The "an allocation is in progress" check is global: while any VM is being
   allocated or rolled back, no push or push timeout runs.
 - Port 50000 of the pool VMs is needed from the provider pod only before the
@@ -131,7 +133,8 @@ A failed provision is listed by `NodeGroupNodes` as an instance with the id
 `one://failed-<n>` (`n` counts up from a clock-based seed, so ids are not
 reused after a restart), state
 `creating` and error info: class 1 (out of resources) when the OpenNebula
-allocation failed, class 99 when a later step failed. It counts in the target
+allocation failed, class 99 when a later step failed (`one-config-push-failed`
+when the config push timed out). It counts in the target
 size. cluster-autoscaler deletes instances with error info through
 `NodeGroupDeleteNodes`, which drops the failed provision without calling
 OpenNebula. If nobody removes it, it expires after 30 minutes

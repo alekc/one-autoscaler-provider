@@ -12,7 +12,8 @@
   default stays `user-data`.
 - `--config-push-timeout` (default `5m`, counted from the OpenNebula start
   time of the VM): a VM that got no config by then is terminated and replaced
-  by a `one-config-push-failed` provision. The sum with `--placement-timeout`
+  by a `one-config-push-failed` provision; a VM that got its config and never
+  joined goes 3 minutes later. The sum with `--placement-timeout`
   and a 3 minute join allowance must fit in `--provision-error-window`.
 - Metrics `one_autoscaler_config_pushes_total{result}` and
   `one_autoscaler_config_push_pending`.

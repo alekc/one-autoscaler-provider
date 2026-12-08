@@ -59,7 +59,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if eq (default "user-data" .Values.workerConfigDelivery) "talos-api" }}true{{ else }}false{{ end }}
 {{- end }}
 
-{{/* "true" when the provider talks to the Kubernetes API: GC, tokens, CSRs, pushes. */}}
+{{/* "true" when the provider calls the Kubernetes API: GC, tokens, CSRs, pushes. */}}
 {{- define "oap.kubeAPI" -}}
 {{- if or (eq (include "oap.nodeGC" .) "true") .Values.bootstrapToken.ttl (eq (include "oap.csrApprove" .) "true") (eq (include "oap.talosAPI" .) "true") }}true{{ else }}false{{ end }}
 {{- end }}
