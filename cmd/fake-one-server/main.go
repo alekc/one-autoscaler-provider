@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"os/signal"
 	"syscall"
@@ -18,6 +19,7 @@ import (
 	"github.com/alekc/one-autoscaler-provider/internal/one"
 	"github.com/alekc/one-autoscaler-provider/internal/provider"
 	"github.com/alekc/one-autoscaler-provider/internal/serve"
+	"github.com/alekc/one-autoscaler-provider/internal/talosapi"
 )
 
 const (
@@ -34,6 +36,10 @@ func main() {
 	flag.BoolVar(&opts.failAllocate, "fail-allocate", false, "make the first Allocate fail")
 	flag.BoolVar(&opts.seedUnknown, "seed-unknown", false,
 		"seed a long-running member in the UNKNOWN LCM state")
+	flag.BoolVar(&opts.talosAPI, "talos-api", false,
+		"deliver the worker config by push to a fake Talos maintenance server")
+	flag.StringVar(&opts.pushLog, "push-log", "",
+		"with --talos-api: file that receives the last config pushed")
 	control := flag.Bool("control", false,
 		"read commands from stdin, one per line, each answered by one line: "+
 			"start <name> (READY {json}), stop <name>, hold <age-seconds> (VM <id>), "+
@@ -56,7 +62,14 @@ func main() {
 type options struct {
 	failAllocate bool
 	seedUnknown  bool
+	talosAPI     bool
+	pushLog      string
 }
+
+// noNodes is a NodeLister for a cluster where no pool Node ever joins.
+type noNodes struct{}
+
+func (noNodes) ProviderIDs(context.Context) (map[int]bool, error) { return map[int]bool{}, nil }
 
 func providerConfig(maxSize int) provider.Config {
 	return provider.Config{
@@ -87,7 +100,16 @@ func run(addr string, opts options) error {
 	if opts.failAllocate {
 		f.FailNext("allocate", errors.New("fake: quota exceeded"))
 	}
-	srv, err := provider.New(providerConfig(5), f, uid, slog.New(slog.DiscardHandler), nil)
+	cfg := providerConfig(5)
+	var tf *talosapi.Fake
+	if opts.talosAPI {
+		var err error
+		if tf, err = startTalos(f, &cfg, opts.pushLog); err != nil {
+			return err
+		}
+		defer tf.Close()
+	}
+	srv, err := provider.New(cfg, f, uid, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		return err
 	}
@@ -101,7 +123,27 @@ func run(addr string, opts options) error {
 		return err
 	}
 	go srv.Run(ctx)
+	if tf != nil {
+		go srv.RunPusher(ctx, 100*time.Millisecond)
+	}
 	ready, _ := json.Marshal(map[string]any{"addr": lis.Addr().String(), "seed": seed})
 	fmt.Printf("READY %s\n", ready)
 	return serve.GRPC(ctx, lis, srv, nil)
+}
+
+// startTalos starts a fake apid on loopback and switches cfg to delivery by
+// push. Each config taken is written to pushLog.
+func startTalos(f *one.Fake, cfg *provider.Config, pushLog string) (*talosapi.Fake, error) {
+	tf, err := talosapi.NewFake(false)
+	if err != nil {
+		return nil, err
+	}
+	if pushLog != "" {
+		tf.OnApply(func(data []byte) { _ = os.WriteFile(pushLog, data, 0o600) })
+	}
+	f.DefaultIP = netip.MustParseAddr("127.0.0.1")
+	cfg.Delivery, cfg.PushTimeout = provider.DeliveryTalosAPI, 5*time.Minute
+	cfg.Maintenance = &talosapi.Client{Port: tf.Port(), ProbeWait: 100 * time.Millisecond}
+	cfg.Nodes = noNodes{}
+	return tf, nil
 }
