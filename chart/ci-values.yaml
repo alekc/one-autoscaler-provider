@@ -9,6 +9,7 @@ args:
   node-group-id: pool-a
   pool-label: example.com/pool
   pool: pool-a
+  pool-taint-effect: PreferNoSchedule
   name-prefix: pool-a-
   min-size: 0
   max-size: 3

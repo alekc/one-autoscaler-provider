@@ -6,7 +6,7 @@
 
 - `--pool-taint-effect` (default `NoSchedule`): the pool taint's effect on
   the template node cluster-autoscaler simulates. `PreferNoSchedule` lets any
-  pending pod scale the pool up; set the same effect in the Talos worker config.
+  pending pod that otherwise fits scale the pool up; set the same effect in the Talos worker config.
 - `--worker-config-delivery=talos-api` (chart `workerConfigDelivery`): a new
   VM gets no `USER_DATA`, and once it runs the provider pushes the worker
   config to its Talos maintenance API on port 50000, as `talosctl apply-config
