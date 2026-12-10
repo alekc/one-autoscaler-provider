@@ -170,7 +170,8 @@ the same step with no scale-up in flight). Then change
 upgrade. Roll back in reverse (the token Secret policy accepts both values
 again before the provider goes back), with no scale-up in flight: a VM mid-join
 holds a pool-group token that nothing approves once the flag is off, and
-cluster-autoscaler removes it after `--max-node-provision-time`.
+cluster-autoscaler removes it after `--max-node-provision-time` (at the group's
+minimum size only with `--force-delete-unregistered-nodes`; otherwise delete it by hand).
 `chart/ci-values-bootstrap.yaml` shows the values.
 
 With `workerConfigDelivery: talos-api` the provider pushes the worker config

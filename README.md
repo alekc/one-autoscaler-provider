@@ -538,7 +538,9 @@ clock skew. Deleting a VM does not drop its records early; its token stays
 valid until it expires, as before. The records are lost on restart: a
 request whose token was minted before the restart stays Pending as
 `unknown_token`, the node never joins, and cluster-autoscaler's
-`--max-node-provision-time` (15 minutes by default) removes the VM.
+`--max-node-provision-time` (15 minutes by default) removes the VM. At the group's
+minimum size cluster-autoscaler keeps an unregistered node (unless
+`--force-delete-unregistered-nodes` is set), so delete the VM by hand.
 
 Each request left Pending is logged once at info with the reason and the
 token id, and counted. The approval condition has the reason
@@ -619,7 +621,7 @@ group together, then narrow that policy to the old value, then the approval
 policy, the binding and the RBAC. Roll back with no scale-up in flight: a VM mid-join holds a
 pool-group token, the flag is now off and the policy denies every other
 approver, so its request stays Pending and cluster-autoscaler removes the
-VM after `--max-node-provision-time`.
+VM after `--max-node-provision-time` (at minimum size, see above).
 
 ## Bootstrap tokens
 
