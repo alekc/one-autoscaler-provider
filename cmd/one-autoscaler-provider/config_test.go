@@ -33,8 +33,13 @@ func TestParseSettingsOK(t *testing.T) {
 		t.Fatalf("unexpected settings: %+v", s)
 	}
 	if s.Group.ProvisionErrorWindow != 15*time.Minute ||
-		s.Group.RefreshRPCTimeout != 3*time.Second || s.Group.KeepOnHold {
+		s.Group.RefreshRPCTimeout != 3*time.Second || s.Group.KeepOnHold ||
+		s.Group.PoolTaintEffect != "NoSchedule" {
 		t.Fatalf("unexpected defaults: %+v", s.Group)
+	}
+	s, err = parseSettings(append(fullArgs(), "--pool-taint-effect=PreferNoSchedule"), noEnv, readOK)
+	if err != nil || s.Group.PoolTaintEffect != "PreferNoSchedule" {
+		t.Fatalf("pool taint effect: %v %+v", err, s)
 	}
 }
 
@@ -184,6 +189,7 @@ func TestParseSettingsRejectsBadInput(t *testing.T) {
 	bad(nil, "--pool=not a value")
 	bad(nil, "--pool-label=node-role.kubernetes.io/worker")
 	bad(nil, "--pool-label=k8s.io/pool")
+	bad(nil, "--pool-taint-effect=NoExecute")
 	bad(nil, "--node-labels=example.com/pool=other")
 	bad(map[string]string{"ONE_AUTOSCALER_PROVISION_ERROR_WINDOW": "soon"})
 	if _, err := parseSettings(fullArgs(), noEnv,

@@ -137,6 +137,8 @@ func parseSettings(args []string, env func(string) string, readFile func(string)
 	maxSize := f.int("max-size", 0, "node group maximum size")
 	poolLabel := f.str("pool-label", "", "label and taint key of the pool, e.g. example.com/pool")
 	pool := f.str("pool", "", "pool name for the node label and taint")
+	taintEffect := f.str("pool-taint-effect", "NoSchedule",
+		"effect of the pool taint on the template node: NoSchedule or PreferNoSchedule")
 	prefix := f.str("name-prefix", "", "VM name prefix (membership rule)")
 	cpu := f.int("cpu", 0, "CPU and VCPU of each VM (whole number)")
 	mem := f.int("memory-mb", 0, "memory of each VM in MB")
@@ -210,7 +212,8 @@ func parseSettings(args []string, env func(string) string, readFile func(string)
 		errs = append(errs, err)
 	}
 	s.Group = provider.Config{
-		GroupID: *group, PoolLabel: *poolLabel, Pool: *pool, Min: *minSize, Max: *maxSize, Prefix: *prefix,
+		GroupID: *group, PoolLabel: *poolLabel, Pool: *pool, PoolTaintEffect: *taintEffect,
+		Min: *minSize, Max: *maxSize, Prefix: *prefix,
 		CPU: *cpu, MemoryMB: *mem, DiskImage: *image, DiskSizeMB: *diskSize,
 		SystemDS: *sysDS, VNet: *vnet, VMGroup: *vmGroup, VMRole: *vmRole,
 		WorkerConfig: wc, KeepOnHold: !*release, NodeCPU: *nodeCPU, NodeMemory: *nodeMem, NodePods: *nodePods,

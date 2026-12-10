@@ -39,7 +39,7 @@ func (c *Config) templateNode() (*corev1.Node, error) {
 	return &corev1.Node{
 		ObjectMeta: metav1.ObjectMeta{Name: c.Prefix + "template", Labels: labels},
 		Spec: corev1.NodeSpec{Taints: []corev1.Taint{{
-			Key: c.PoolLabel, Value: c.Pool, Effect: corev1.TaintEffectNoSchedule,
+			Key: c.PoolLabel, Value: c.Pool, Effect: c.poolTaintEffect(),
 		}}},
 		Status: corev1.NodeStatus{
 			Capacity:    res.DeepCopy(),
@@ -49,4 +49,12 @@ func (c *Config) templateNode() (*corev1.Node, error) {
 			}},
 		},
 	}, nil
+}
+
+// poolTaintEffect is the configured pool taint effect, NoSchedule when unset.
+func (c *Config) poolTaintEffect() corev1.TaintEffect {
+	if c.PoolTaintEffect == "" {
+		return corev1.TaintEffectNoSchedule
+	}
+	return corev1.TaintEffect(c.PoolTaintEffect)
 }

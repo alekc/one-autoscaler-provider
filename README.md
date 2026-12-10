@@ -257,7 +257,8 @@ missing.
 | `--node-group-id` | required | node group id |
 | `--min-size`, `--max-size` | `0`, required | group bounds |
 | `--pool-label` | required | key of the pool label and taint, a qualified label key such as `example.com/pool`; keys in the `kubernetes.io` and `k8s.io` namespaces (subdomains included) are refused, and `--node-labels` must not set it |
-| `--pool` | required | value of the pool label and taint (`NoSchedule`) |
+| `--pool` | required | value of the pool label and taint |
+| `--pool-taint-effect` | `NoSchedule` | effect of the pool taint on the template node: `NoSchedule` or `PreferNoSchedule`; must match the taint the Talos worker config registers |
 | `--name-prefix` | required | VM name prefix, the membership rule |
 | `--cpu`, `--memory-mb` | required | CPU and VCPU (a whole number), memory of each VM |
 | `--disk-image-id` | required | image of the system disk |
@@ -293,9 +294,12 @@ capacity and allocatable. A real node offers less than the VM has: the kubelet
 and the system reserve some. Set them to the allocatable values observed on a
 running node of this pool (`kubectl get node -o jsonpath='{.status.allocatable}'`),
 not to the VM size, or cluster-autoscaler will add nodes that cannot hold the pods
-it counted on. The template carries the pool label and taint and the labels
-from `--node-labels`; keep those equal to what the Talos worker config
-registers.
+it counted on. The template carries the pool label, the pool taint with
+`--pool-taint-effect` and the labels from `--node-labels`; keep those equal to
+what the Talos worker config registers. With `NoSchedule` cluster-autoscaler
+scales up only for pods that tolerate the taint. With `PreferNoSchedule` any
+pending pod can scale the pool up, and the scheduler still prefers Nodes
+without the taint while they have room.
 
 `/healthz` on the metrics port is liveness only: it answers while the process
 runs, whether or not OpenNebula is reachable. Alert on
