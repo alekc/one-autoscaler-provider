@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +23,8 @@ const (
 	// maxTokenTTL leaves room for clock skew under an admission policy that
 	// caps expiry at one hour after creation.
 	maxTokenTTL = 55 * time.Minute
+	// sharedNodeGroup is the usual node token group, bound to auto-approval.
+	sharedNodeGroup = "system:bootstrappers:nodes"
 )
 
 var groupRe = regexp.MustCompile(`^system:bootstrappers:[a-z0-9:-]{0,255}[a-z0-9]$`)
@@ -37,7 +40,9 @@ type settings struct {
 	NodeGC        bool
 	NodeGCConfig  nodegc.Config
 	// CSRApprove approves the kubelet serving CSRs of pool Nodes.
-	CSRApprove       bool
+	CSRApprove bool
+	// CSRApproveClient approves the node client CSRs of minted tokens.
+	CSRApproveClient bool
 	CSRApproveConfig csrapprove.Config
 	// BootstrapTTL is the lifetime of a per-VM bootstrap token; 0 disables
 	// minting.
@@ -47,7 +52,7 @@ type settings struct {
 
 // needsKube reports whether any enabled feature calls the Kubernetes API.
 func (s *settings) needsKube() bool {
-	return s.NodeGC || s.BootstrapTTL > 0 || s.CSRApprove ||
+	return s.NodeGC || s.BootstrapTTL > 0 || s.CSRApprove || s.CSRApproveClient ||
 		s.Group.Delivery == provider.DeliveryTalosAPI
 }
 
@@ -178,9 +183,13 @@ func parseSettings(args []string, env func(string) string, readFile func(string)
 	csrApprove := f.boolean("csr-approve", false,
 		"approve kubelet serving CSRs of pool Nodes whose IP SANs are the VM's NIC IPs "+
 			"(needs in-cluster CSR get/list/watch and approval)")
+	csrApproveClient := f.boolean("csr-approve-client", false,
+		"approve node client CSRs made with a bootstrap token this process minted, "+
+			"for that token's VM name only (needs --bootstrap-token-ttl, in-cluster CSR "+
+			"get/list/watch and approval)")
 	tokenTTL := f.dur("bootstrap-token-ttl", 0,
 		"lifetime of a per-VM bootstrap token, 1m to 55m; 0 disables minting")
-	tokenGroups := f.str("bootstrap-token-groups", "system:bootstrappers:nodes",
+	tokenGroups := f.str("bootstrap-token-groups", sharedNodeGroup,
 		"auth-extra-groups of each bootstrap token, comma separated")
 	if err := f.fs.Parse(args); err != nil {
 		return nil, err
@@ -235,15 +244,26 @@ func parseSettings(args []string, env func(string) string, readFile func(string)
 			errs = append(errs, err)
 		}
 	}
-	s.CSRApprove = *csrApprove
-	s.CSRApproveConfig = csrapprove.Config{Prefix: *prefix, CallTimeout: *callTimeout}
-	if s.CSRApprove {
+	s.BootstrapTTL = *tokenTTL
+	errs = append(errs, validateBootstrap(s, *tokenGroups, wc)...)
+	s.CSRApprove, s.CSRApproveClient = *csrApprove, *csrApproveClient
+	s.CSRApproveConfig = csrapprove.Config{Prefix: *prefix, CallTimeout: *callTimeout,
+		Serving: s.CSRApprove, Client: s.CSRApproveClient, TokenGroups: s.BootstrapGroups}
+	if s.CSRApprove || s.CSRApproveClient {
 		if err := s.CSRApproveConfig.Validate(); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	s.BootstrapTTL = *tokenTTL
-	errs = append(errs, validateBootstrap(s, *tokenGroups, wc)...)
+	if s.CSRApproveClient && s.BootstrapTTL <= 0 {
+		// The registry of approvable tokens is filled by minting.
+		errs = append(errs, errors.New("--csr-approve-client needs per-VM bootstrap "+
+			"tokens: set --bootstrap-token-ttl"))
+	}
+	if s.CSRApproveClient && slices.Contains(s.BootstrapGroups, sharedNodeGroup) {
+		errs = append(errs, fmt.Errorf("--csr-approve-client needs --bootstrap-token-groups "+
+			"without %s: clusters auto-approve that group's client CSRs for any node name",
+			sharedNodeGroup))
+	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}

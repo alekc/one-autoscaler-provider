@@ -5,7 +5,7 @@ Deployment (a single replica, `Recreate`), a ServiceAccount, a Service with the
 gRPC (`8086`) and metrics (`8080`) ports, and optionally a CiliumNetworkPolicy
 and the cloud-config Secret cluster-autoscaler reads. It ships no RBAC: Node
 GC needs a ClusterRole with `nodes` `get`, `list`, `delete` bound to the
-ServiceAccount, and CSR approval the ClusterRole below, which you create
+ServiceAccount, and CSR approval the ClusterRoles below, which you create
 yourself (see the project README).
 
 ## Install
@@ -28,12 +28,12 @@ value at `helm template` / `install` time.
 | `image.digest` | `""` | `sha256:...`; used instead of the tag when set |
 | `existingSecrets.one` | required | Secret with keys `endpoint` (XML-RPC URL, passed as `ONE_AUTOSCALER_XMLRPC_ENDPOINT`) and `auth` (`user:password`, mounted as the `--auth-file`) |
 | `existingSecrets.worker` | required | Secret with key `worker.yaml`, mounted as the `--worker-config-file` |
-| `args` | required keys below | provider flags without dashes, rendered as `--key=value`; `node-gc`, `csr-approve` and `release` are booleans |
+| `args` | required keys below | provider flags without dashes, rendered as `--key=value`; `node-gc`, `csr-approve`, `csr-approve-client` and `release` are booleans; `csr-approve-client` needs `bootstrapToken.ttl` and `bootstrapToken.groups` without `system:bootstrappers:nodes` |
 | `workerConfigDelivery` | `user-data` | `user-data` or `talos-api`: how a new VM gets its worker config (see below); rendered as `--worker-config-delivery`, which the schema refuses in `args` |
 | `allowUnauthenticatedGRPC` | `false` | allow plain gRPC with no NetworkPolicy (see below) |
 | `ports.grpc`, `ports.metrics` | `8086`, `8080` | container and Service ports |
 | `service.type` | `ClusterIP` | the only type the schema accepts |
-| `serviceAccount.create`, `.name`, `.annotations` | `true`, fullname, `{}` | the ServiceAccount; its token is mounted only when `args.node-gc` or `args.csr-approve` is true, `bootstrapToken.ttl` is set or `workerConfigDelivery` is `talos-api` |
+| `serviceAccount.create`, `.name`, `.annotations` | `true`, fullname, `{}` | the ServiceAccount; its token is mounted only when `args.node-gc`, `args.csr-approve` or `args.csr-approve-client` is true, `bootstrapToken.ttl` is set or `workerConfigDelivery` is `talos-api` |
 | `bootstrapToken.ttl` | `""` | lifetime (whole minutes, `1m` to `55m`, so clock skew stays under a one-hour admission cap) of a per-VM bootstrap token; with `talos-api` it must also be at least 2 x (2 x `call-timeout` + 10s), 140s at the default, or the provider refuses to start; empty leaves the feature off and the flag unset (see below) |
 | `bootstrapToken.groups` | `""` | `auth-extra-groups` of those tokens, comma separated; empty keeps the provider default `system:bootstrappers:nodes` |
 | `deploymentAnnotations` | `{}` | annotations of the Deployment (`podAnnotations` is for the pods) |
@@ -67,8 +67,9 @@ at start, so a renewal needs a restart. `chart/ci-values-mtls.yaml` shows the
 mTLS values.
 
 Endpoint selectors without a `k8s:io.kubernetes.pod.namespace` label match
-pods in the release namespace only. With `args.node-gc` or `args.csr-approve`
-true or `bootstrapToken.ttl` set the policy also allows egress to the
+pods in the release namespace only. With `args.node-gc`, `args.csr-approve`
+or `args.csr-approve-client` true or `bootstrapToken.ttl` set the policy also
+allows egress to the
 `kube-apiserver` entity. The default DNS selectors cover
 CoreDNS and a pod-networked NodeLocal DNSCache (Cilium LocalRedirectPolicy).
 
@@ -112,8 +113,66 @@ A cluster-wide approver for the same signer must not approve pool usernames
 (`system:node:<name-prefix>*`), or it approves what this one leaves Pending.
 A ValidatingAdmissionPolicy on `certificatesigningrequests/approval` that
 lets only the provider's ServiceAccount approve those usernames, and the
-provider nothing else, enforces the split. `chart/ci-values-csr.yaml` shows
-the values.
+provider nothing else but, with `args.csr-approve-client`, the pool client
+requests below, enforces the split. `chart/ci-values-csr.yaml` shows the
+values.
+
+With `args.csr-approve-client: true` the provider approves the node client
+certificate requests made with the bootstrap tokens it minted, each only for
+the node name of the token's VM (see "Client CSR approval" in the root
+README). It needs `bootstrapToken.ttl`, and `bootstrapToken.groups` set to a
+group no node-client auto-approval binding covers, such as
+`system:bootstrappers:one-autoscaler`; the render fails without the TTL, with
+the groups empty, or with `system:bootstrappers:nodes` among them. Bind the
+same rules with the signer `kubernetes.io/kube-apiserver-client-kubelet` (one
+ClusterRole can list both signers):
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: one-autoscaler-provider-csr-approve-client
+rules:
+  - apiGroups: [certificates.k8s.io]
+    resources: [certificatesigningrequests]
+    verbs: [get, list, watch]
+  - apiGroups: [certificates.k8s.io]
+    resources: [certificatesigningrequests/approval]
+    verbs: [update]
+  - apiGroups: [certificates.k8s.io]
+    resources: [signers]
+    resourceNames: [kubernetes.io/kube-apiserver-client-kubelet]
+    verbs: [approve]
+```
+
+CEL cannot read the node name inside the request, but a
+ValidatingAdmissionPolicy on UPDATE of
+`certificatesigningrequests/approval` can check the rest:
+
+- the provider's ServiceAccount may add an Approved condition to a
+  `kubernetes.io/kube-apiserver-client-kubelet` request only when
+  `spec.username` starts with `system:bootstrap:` and `spec.groups` contains
+  the pool group (and, with `args.csr-approve`, to the serving requests
+  above), and to nothing else;
+- every other user, kube-controller-manager included, may not add an
+  Approved condition to a request whose `spec.groups` contains the pool
+  group.
+
+The policy does not stop a stolen provider credential, which can mint a
+pool token and approve any node name with it; keep the RBAC grant short.
+
+Roll out the cluster side first: the RBAC, the approval policy, a binding
+of the `system:node-bootstrapper` ClusterRole to the pool group (so the
+kubelet can create its CSR), and the token Secret policy accepting the new
+`auth-extra-groups` value (both values during the switch, or switched in
+the same step with no scale-up in flight). Then change
+`bootstrapToken.groups` and turn on `args.csr-approve-client` in the same
+upgrade. Roll back in reverse (the token Secret policy accepts both values
+again before the provider goes back), with no scale-up in flight: a VM mid-join
+holds a pool-group token that nothing approves once the flag is off, and
+cluster-autoscaler removes it after `--max-node-provision-time` (at the group's
+minimum size only with `--force-delete-unregistered-nodes`; otherwise delete it by hand).
+`chart/ci-values-bootstrap.yaml` shows the values.
 
 With `workerConfigDelivery: talos-api` the provider pushes the worker config
 to each new VM's Talos API on port 50000 instead of writing it to `USER_DATA`

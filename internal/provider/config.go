@@ -46,7 +46,7 @@ type NodeLister interface {
 
 // TokenMinter creates the bootstrap token of one VM.
 type TokenMinter interface {
-	Mint(ctx context.Context, vmID int) (bootstrap.Token, error)
+	Mint(ctx context.Context, vmID int, vmName string) (bootstrap.Token, error)
 }
 
 var (

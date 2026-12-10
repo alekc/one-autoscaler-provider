@@ -129,11 +129,12 @@ func (l *lockedBuf) String() string {
 // pushEnv is an env in talos-api mode with a fake apid on loopback.
 type pushEnv struct {
 	*env
-	talos *talosapi.Fake
-	gate  *gateMaint
-	nodes *nodeSet
-	cs    *fake.Clientset
-	logs  *lockedBuf
+	talos  *talosapi.Fake
+	gate   *gateMaint
+	nodes  *nodeSet
+	cs     *fake.Clientset
+	minter *bootstrap.Minter
+	logs   *lockedBuf
 	// hook runs at the start of every OpenNebula call; set it with setHook.
 	hook atomic.Pointer[func(op string) error]
 }
@@ -159,6 +160,7 @@ func newPushEnvTTL(t *testing.T, configured bool, ttl time.Duration) *pushEnv {
 	}
 	minter := bootstrap.New(pe.cs.CoreV1().Secrets(bootstrap.Namespace), ttl,
 		[]string{"system:bootstrappers:nodes"}, nil, func() time.Time { return pe.now })
+	pe.minter = minter
 	pe.env = newEnvCfg(t, func(c *Config, f *one.Fake) {
 		c.Delivery, c.PushTimeout = DeliveryTalosAPI, 5*time.Minute
 		c.Maintenance, c.Nodes, c.Tokens = pe.gate, pe.nodes, minter
@@ -286,6 +288,15 @@ func TestPushSendsPatchedYAMLWithProviderIDAndToken(t *testing.T) {
 	d := l.Items[0].Data
 	if want := string(d["token-id"]) + "." + string(d["token-secret"]); cfg.Cluster.Token != want {
 		t.Fatalf("cluster.token = %q, want the minted token", cfg.Cluster.Token)
+	}
+	name := ""
+	for _, v := range pe.f.All() {
+		if v.ID == id {
+			name = v.Name
+		}
+	}
+	if vm, _, ok := pe.minter.Registry().Lookup(string(d["token-id"])); !ok || name == "" || vm != name {
+		t.Fatalf("registry has %q %v for the token, want %q", vm, ok, name)
 	}
 	if m := pe.talos.Modes(); len(m) != 1 || m[0].String() != "AUTO" {
 		t.Fatalf("modes = %v", m)

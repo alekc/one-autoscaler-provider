@@ -114,9 +114,12 @@ func run() error {
 			return err
 		}
 	}
+	// Left nil without minting: a nil *Registry would make a non-nil interface.
+	var tokens csrapprove.Tokens
 	if cfg.BootstrapTTL > 0 {
-		cfg.Group.Tokens = bootstrap.New(kube.CoreV1().Secrets(bootstrap.Namespace),
+		m := bootstrap.New(kube.CoreV1().Secrets(bootstrap.Namespace),
 			cfg.BootstrapTTL, cfg.BootstrapGroups, log, nil)
+		cfg.Group.Tokens, tokens = m, m.Registry()
 	}
 	srv, err := provider.New(cfg.Group, client, uid, log, provider.NewMetrics(reg))
 	if err != nil {
@@ -130,8 +133,8 @@ func run() error {
 		}
 	}
 	var approver *csrapprove.Approver
-	if cfg.CSRApprove {
-		if approver, err = csrapprove.New(cfg.CSRApproveConfig, kube, srv, log,
+	if cfg.CSRApprove || cfg.CSRApproveClient {
+		if approver, err = csrapprove.New(cfg.CSRApproveConfig, kube, srv, tokens, log,
 			csrapprove.NewMetrics(reg)); err != nil {
 			return err
 		}
@@ -145,7 +148,8 @@ func run() error {
 	}
 	log.Info("serving", "listen", cfg.Listen, "uid", uid, "mtls", tc != nil,
 		"node_gc", gc != nil, "bootstrap_token_ttl", cfg.BootstrapTTL.String(),
-		"csr_approve", approver != nil, "worker_config_delivery", cfg.Group.Delivery)
+		"csr_approve", cfg.CSRApprove, "csr_approve_client", cfg.CSRApproveClient,
+		"worker_config_delivery", cfg.Group.Delivery)
 
 	ctx, cancelAll := context.WithCancel(ctx)
 	defer cancelAll()

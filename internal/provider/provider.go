@@ -775,7 +775,7 @@ func (s *Server) handleJob(ctx context.Context) {
 	s.gaugesLocked()
 	s.mu.Unlock()
 
-	if step, err := s.configure(id, call); err != nil {
+	if step, err := s.configure(id, name, call); err != nil {
 		s.rollback(ctx, id, fmt.Errorf("%s vm %d: %w", step, id, err))
 		return
 	}
@@ -796,7 +796,7 @@ func (s *Server) handleJob(ctx context.Context) {
 // configure mints the VM's bootstrap token when enabled, sets the user data
 // of a HOLD VM and releases it unless KeepOnHold is set. With delivery by
 // push it only releases. It returns the failing step.
-func (s *Server) configure(id int, call func() (context.Context, context.CancelFunc)) (string, error) {
+func (s *Server) configure(id int, name string, call func() (context.Context, context.CancelFunc)) (string, error) {
 	if s.cfg.talosAPI() {
 		// The config is pushed once the VM runs (push.go): nothing to mint
 		// or write here.
@@ -805,7 +805,7 @@ func (s *Server) configure(id int, call func() (context.Context, context.CancelF
 	token := ""
 	if s.cfg.Tokens != nil {
 		cctx, cancel := call()
-		tok, err := s.cfg.Tokens.Mint(cctx, id)
+		tok, err := s.cfg.Tokens.Mint(cctx, id, name)
 		cancel()
 		if err != nil {
 			s.m.BootstrapErrors.Inc()
