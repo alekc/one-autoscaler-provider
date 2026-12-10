@@ -167,7 +167,8 @@ kubelet can create its CSR), and the token Secret policy accepting the new
 `auth-extra-groups` value (both values during the switch, or switched in
 the same step with no scale-up in flight). Then change
 `bootstrapToken.groups` and turn on `args.csr-approve-client` in the same
-upgrade. Roll back in reverse, with no scale-up in flight: a VM mid-join
+upgrade. Roll back in reverse (the token Secret policy accepts both values
+again before the provider goes back), with no scale-up in flight: a VM mid-join
 holds a pool-group token that nothing approves once the flag is off, and
 cluster-autoscaler removes it after `--max-node-provision-time`.
 `chart/ci-values-bootstrap.yaml` shows the values.

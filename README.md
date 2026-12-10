@@ -430,7 +430,7 @@ id. Metrics:
   `vm_not_unique`, `ip_mismatch`, and on giving up after retries
   `listing_stale`, `vm_not_found`, `vm_not_active`;
 - `one_autoscaler_csr_errors_total`, failed approval writes: each failed
-  call except a conflict, and one more for a request given up after
+  call except a conflict or a request already deleted, and one more for a request given up after
   conflicts. A request given up during the write is counted here, not in
   `csr_rejected_total`.
 
@@ -552,7 +552,7 @@ Metrics:
   `unknown_token`, `stale_token`, `too_old`, `groups`, `invalid_request`,
   `subject`, `sans`, `usages`, `expiration`;
 - `one_autoscaler_csr_errors_total`, shared with serving CSRs: each failed
-  call except a conflict, and one more for a request given up after
+  call except a conflict or a request already deleted, and one more for a request given up after
   conflicts. A request given up during the write is counted here, not in
   `csr_client_rejected_total`.
 
@@ -613,10 +613,10 @@ Rollout order:
    before it keep the old group until they expire (at most the TTL), and
    their nodes join the old way meanwhile.
 
-Roll back in reverse: the provider first, flag off and the old group
-together, then the token Secret policy back to the old value (the same
-both-values or no-scale-up choice), then the approval policy, the binding
-and the RBAC. Roll back with no scale-up in flight: a VM mid-join holds a
+Roll back in reverse: widen the token Secret policy to both values first
+(if it was narrowed to the new one), then the provider, flag off and the old
+group together, then narrow that policy to the old value, then the approval
+policy, the binding and the RBAC. Roll back with no scale-up in flight: a VM mid-join holds a
 pool-group token, the flag is now off and the policy denies every other
 approver, so its request stays Pending and cluster-autoscaler removes the
 VM after `--max-node-provision-time`.
