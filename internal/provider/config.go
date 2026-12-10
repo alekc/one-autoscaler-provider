@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/alekc/one-autoscaler-provider/internal/bootstrap"
@@ -62,9 +63,12 @@ type Config struct {
 	GroupID   string
 	PoolLabel string // key of the pool label and taint, e.g. "example.com/pool"
 	Pool      string // value of the pool label and taint
-	Min       int
-	Max       int
-	Prefix    string // VM name prefix, e.g. "pool-a-"
+	// PoolTaintEffect is the effect of the pool taint on the template node:
+	// NoSchedule (the default, also when empty) or PreferNoSchedule.
+	PoolTaintEffect string
+	Min             int
+	Max             int
+	Prefix          string // VM name prefix, e.g. "pool-a-"
 
 	CPU        int // CPU and VCPU, a whole number
 	MemoryMB   int
@@ -154,6 +158,11 @@ func (c *Config) Validate() error {
 		bad("pool is required")
 	} else if msgs := validation.IsValidLabelValue(c.Pool); len(msgs) > 0 {
 		bad("pool %q is not a valid label value: %s", c.Pool, strings.Join(msgs, "; "))
+	}
+	switch corev1.TaintEffect(c.PoolTaintEffect) {
+	case "", corev1.TaintEffectNoSchedule, corev1.TaintEffectPreferNoSchedule:
+	default:
+		bad("pool taint effect %q must be NoSchedule or PreferNoSchedule", c.PoolTaintEffect)
 	}
 	if c.Min < 0 || c.Max < 1 || c.Min > c.Max {
 		bad("need 0 <= min <= max and max >= 1, got min=%d max=%d", c.Min, c.Max)

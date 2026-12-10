@@ -624,6 +624,25 @@ func TestPoolLabelReservedKeys(t *testing.T) {
 	}
 }
 
+func TestTemplateNodeInfoTaintEffect(t *testing.T) {
+	for _, effect := range []corev1.TaintEffect{corev1.TaintEffectNoSchedule, corev1.TaintEffectPreferNoSchedule} {
+		e := newEnvCfg(t, func(c *Config, _ *one.Fake) { c.PoolTaintEffect = string(effect) })
+		r, err := e.s.NodeGroupTemplateNodeInfo(context.Background(),
+			&pb.NodeGroupTemplateNodeInfoRequest{Id: testGroup})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var n corev1.Node
+		if err := n.Unmarshal(r.NodeBytes); err != nil {
+			t.Fatal(err)
+		}
+		if len(n.Spec.Taints) != 1 || n.Spec.Taints[0].Effect != effect ||
+			n.Spec.Taints[0].Key != "example.com/pool" || n.Spec.Taints[0].Value != "pool-a" {
+			t.Errorf("%s: taints %v", effect, n.Spec.Taints)
+		}
+	}
+}
+
 func TestConfigValidate(t *testing.T) {
 	mut := map[string]func(*Config){
 		"no vnet":       func(c *Config) { c.VNet = 0 },
@@ -638,6 +657,7 @@ func TestConfigValidate(t *testing.T) {
 		"bad quantity":  func(c *Config) { c.NodeMemory = "lots" },
 		"no pool":       func(c *Config) { c.Pool = "" },
 		"no pool label": func(c *Config) { c.PoolLabel = "" },
+		"taint effect":  func(c *Config) { c.PoolTaintEffect = "NoExecute" },
 		"bad pool key":  func(c *Config) { c.PoolLabel = "a/b/c" },
 		"bad pool":      func(c *Config) { c.Pool = "-x-" },
 		"no cpu":        func(c *Config) { c.CPU = 0 },
