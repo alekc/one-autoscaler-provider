@@ -299,10 +299,10 @@ it counted on. The template carries the pool label, the pool taint with
 what the Talos worker config registers. With `NoSchedule` cluster-autoscaler
 scales up only for pods that tolerate the taint. With `PreferNoSchedule` any
 pending pod that otherwise fits the template can scale the pool up, and the
-scheduler still prefers Nodes without the taint while they have room. The
-template only decides a scale-up while the group has no ready Node;
-otherwise cluster-autoscaler copies a real Node, with the taint the worker
-config registered, so a mismatch shows up only when scaling from zero.
+scheduler still prefers Nodes without the taint while they have room. cluster-autoscaler uses this template whenever it has no
+suitable real Node of the group to copy (none, or only cordoned or just
+started ones) and none cached, not only at zero; otherwise it copies a real
+Node with the taint the worker config registered.
 
 `/healthz` on the metrics port is liveness only: it answers while the process
 runs, whether or not OpenNebula is reachable. Alert on
