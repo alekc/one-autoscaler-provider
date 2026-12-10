@@ -49,9 +49,14 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if index .Values.args "node-gc" }}true{{ else }}false{{ end }}
 {{- end }}
 
-{{/* "true" when the provider approves CSRs (args.csr-approve, a boolean). */}}
+{{/* "true" when the provider approves serving CSRs (args.csr-approve). */}}
 {{- define "oap.csrApprove" -}}
 {{- if index .Values.args "csr-approve" }}true{{ else }}false{{ end }}
+{{- end }}
+
+{{/* "true" when the provider approves client CSRs (args.csr-approve-client). */}}
+{{- define "oap.csrApproveClient" -}}
+{{- if index .Values.args "csr-approve-client" }}true{{ else }}false{{ end }}
 {{- end }}
 
 {{/* "true" when the worker config is pushed to the Talos API. */}}
@@ -61,7 +66,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 
 {{/* "true" when the provider calls the Kubernetes API (GC, tokens, CSRs). */}}
 {{- define "oap.kubeAPI" -}}
-{{- if or (eq (include "oap.nodeGC" .) "true") .Values.bootstrapToken.ttl (eq (include "oap.csrApprove" .) "true") (eq (include "oap.talosAPI" .) "true") }}true{{ else }}false{{ end }}
+{{- if or (eq (include "oap.nodeGC" .) "true") .Values.bootstrapToken.ttl (eq (include "oap.csrApprove" .) "true") (eq (include "oap.csrApproveClient" .) "true") (eq (include "oap.talosAPI" .) "true") }}true{{ else }}false{{ end }}
 {{- end }}
 
 {{/* "true" when any tls-* arg is set, so the gRPC port needs mTLS. */}}
@@ -75,6 +80,9 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- $tls := eq (include "oap.tls" .) "true" }}
 {{- if not (or .Values.networkPolicy.enabled $tls .Values.allowUnauthenticatedGRPC) }}
 {{- fail "the gRPC port can create and delete VMs: set networkPolicy.enabled, the tls-* args, or allowUnauthenticatedGRPC=true" }}
+{{- end }}
+{{- if and (eq (include "oap.csrApproveClient" .) "true") (not .Values.bootstrapToken.ttl) }}
+{{- fail "args.csr-approve-client approves only tokens the provider minted: set bootstrapToken.ttl" }}
 {{- end }}
 {{- if and (eq (include "oap.talosAPI" .) "true") .Values.networkPolicy.enabled (not .Values.networkPolicy.talosAPI) }}
 {{- fail "workerConfigDelivery=talos-api with networkPolicy.enabled needs networkPolicy.talosAPI: the CIDRs of the pool VMs and port 50000, or the push is blocked" }}

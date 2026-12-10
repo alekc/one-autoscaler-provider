@@ -52,6 +52,7 @@
       "properties": {
         "node-gc": { "type": "boolean" },
         "csr-approve": { "type": "boolean" },
+        "csr-approve-client": { "type": "boolean" },
         "release": { "type": "boolean" }
       },
       "additionalProperties": { "type": ["string", "integer", "boolean"] }

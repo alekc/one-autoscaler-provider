@@ -2,6 +2,7 @@ package csrapprove
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -86,17 +87,19 @@ func listing() *fakeListing {
 
 // spec describes one CSR; valid() is the request a pool kubelet sends.
 type spec struct {
-	cn, signer, user string
-	org, dns, ips    []string
-	emails           []string
-	uris             []*url.URL
-	groups           []string
-	usages           []certv1.KeyUsage
-	exp              *int32
-	badSig           bool
-	request          []byte
-	conditions       []certv1.CertificateSigningRequestCondition
-	cert             []byte
+	cn, signer, user  string
+	org, ou, dns, ips []string
+	extraNames        []pkix.AttributeTypeAndValue
+	emails            []string
+	uris              []*url.URL
+	groups            []string
+	usages            []certv1.KeyUsage
+	exp               *int32
+	badSig            bool
+	rsa               bool // sign with an RSA key instead of ECDSA
+	request           []byte
+	conditions        []certv1.CertificateSigningRequestCondition
+	cert              []byte
 	// raw16 encodes every IP SAN in 16 bytes; x509 would shorten an
 	// IPv4-mapped address to 4.
 	raw16 bool
@@ -140,7 +143,8 @@ func (s spec) csr(t *testing.T) *certv1.CertificateSigningRequest {
 	req := s.request
 	if req == nil {
 		tpl := &x509.CertificateRequest{
-			Subject:  pkix.Name{CommonName: s.cn, Organization: s.org},
+			Subject: pkix.Name{CommonName: s.cn, Organization: s.org,
+				OrganizationalUnit: s.ou, ExtraNames: s.extraNames},
 			DNSNames: s.dns, EmailAddresses: s.emails, URIs: s.uris,
 		}
 		for _, ip := range s.ips {
@@ -150,7 +154,11 @@ func (s spec) csr(t *testing.T) *certv1.CertificateSigningRequest {
 			tpl.DNSNames, tpl.IPAddresses = nil, nil
 			tpl.ExtraExtensions = []pkix.Extension{sanExtension(t, s.dns, s.ips)}
 		}
-		der, err := x509.CreateCertificateRequest(rand.Reader, tpl, key)
+		var signer crypto.Signer = key
+		if s.rsa {
+			signer = rsaKey()
+		}
+		der, err := x509.CreateCertificateRequest(rand.Reader, tpl, signer)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -181,18 +189,22 @@ type env struct {
 	now time.Time
 }
 
-func newEnv(t *testing.T, objs ...runtime.Object) *env {
+func newEnvCfg(t *testing.T, cfg Config, objs ...runtime.Object) *env {
 	t.Helper()
 	e := &env{t: t, cs: fake.NewClientset(objs...), vms: listing(),
 		now: created.Add(time.Minute)}
-	a, err := New(Config{Prefix: prefix, CallTimeout: time.Second}, e.cs, e.vms,
-		slog.New(slog.DiscardHandler), nil)
+	a, err := New(cfg, e.cs, e.vms, minted(), slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	a.now = func() time.Time { return e.now }
 	e.a = a
 	return e
+}
+
+func newEnv(t *testing.T, objs ...runtime.Object) *env {
+	t.Helper()
+	return newEnvCfg(t, Config{Prefix: prefix, CallTimeout: time.Second, Serving: true}, objs...)
 }
 
 // writes returns every write the approver sent and fails the test on a
@@ -584,10 +596,20 @@ func TestCancelledContextSkips(t *testing.T) {
 }
 
 func TestConfigValidate(t *testing.T) {
-	if (Config{Prefix: prefix, CallTimeout: time.Second}).Validate() != nil {
-		t.Fatal("valid config refused")
+	for _, c := range []Config{
+		{Prefix: prefix, CallTimeout: time.Second, Serving: true},
+		{Prefix: prefix, CallTimeout: time.Second, Client: true, TokenGroups: []string{poolGroup}},
+	} {
+		if c.Validate() != nil {
+			t.Fatalf("%+v: valid config refused", c)
+		}
 	}
-	for _, c := range []Config{{CallTimeout: time.Second}, {Prefix: prefix}} {
+	for _, c := range []Config{
+		{CallTimeout: time.Second, Serving: true},
+		{Prefix: prefix, Serving: true},
+		{Prefix: prefix, CallTimeout: time.Second},
+		{Prefix: prefix, CallTimeout: time.Second, Client: true},
+	} {
 		if c.Validate() == nil {
 			t.Errorf("%+v: want error", c)
 		}

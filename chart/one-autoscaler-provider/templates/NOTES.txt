@@ -17,6 +17,14 @@ This chart ships no RBAC. Keep any cluster-wide approver for that signer off the
 usernames (system:node:{{ index .Values.args "name-prefix" }}*), for example with a
 ValidatingAdmissionPolicy on certificatesigningrequests/approval (see the chart README).
 {{- end }}
+{{- if eq (include "oap.csrApproveClient" .) "true" }}
+
+Client CSR approval is on: bind a ClusterRole with certificatesigningrequests get, list, watch,
+certificatesigningrequests/approval update, and signers approve on resourceNames
+kubernetes.io/kube-apiserver-client-kubelet to the ServiceAccount {{ .Release.Namespace }}/{{ include "oap.serviceAccountName" . }}.
+This chart ships no RBAC. Put the pool tokens in a group (bootstrapToken.groups) that no
+node-client auto-approval binding covers, or the cluster approves any node name for them.
+{{- end }}
 {{- if .Values.bootstrapToken.ttl }}
 
 Per-VM bootstrap tokens are on (ttl {{ .Values.bootstrapToken.ttl }}): bind a Role in kube-system granting
