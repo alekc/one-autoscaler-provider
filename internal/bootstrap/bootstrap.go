@@ -55,13 +55,14 @@ func (t Token) Value() string { return t.ID + "." + t.secret }
 // String returns the token id only.
 func (t Token) String() string { return t.ID }
 
-// Minter creates bootstrap token Secrets.
+// Minter creates bootstrap token Secrets and records each in its Registry.
 type Minter struct {
 	secrets Creator
 	ttl     time.Duration
 	groups  []string
 	log     *slog.Logger
 	now     func() time.Time
+	reg     *Registry
 }
 
 // New returns a Minter whose tokens live for ttl and carry groups. now may be
@@ -74,8 +75,12 @@ func New(secrets Creator, ttl time.Duration, groups []string, log *slog.Logger,
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Minter{secrets: secrets, ttl: ttl, groups: groups, log: log, now: now}
+	return &Minter{secrets: secrets, ttl: ttl, groups: groups, log: log, now: now,
+		reg: NewRegistry(now)}
 }
+
+// Registry returns the ids of the tokens minted so far, by VM name.
+func (m *Minter) Registry() *Registry { return m.reg }
 
 // randString returns n characters of alphabet, each drawn uniformly.
 func randString(n int) (string, error) {
@@ -137,9 +142,10 @@ func failureCategory(err error) string {
 	}
 }
 
-// Mint creates a token Secret for the VM. A name clash retries with a fresh
-// id, up to three attempts. Nothing but the id, expiry and VM id is logged.
-func (m *Minter) Mint(ctx context.Context, vmID int) (Token, error) {
+// Mint creates a token Secret for the VM and records its id under vmName. A
+// name clash retries with a fresh id, up to three attempts. The secret is
+// never logged.
+func (m *Minter) Mint(ctx context.Context, vmID int, vmName string) (Token, error) {
 	exp := m.now().UTC().Add(m.ttl).Truncate(time.Second)
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		id, err := randString(idLen)
@@ -162,8 +168,9 @@ func (m *Minter) Mint(ctx context.Context, vmID int) (Token, error) {
 			}
 			return Token{}, fmt.Errorf("create bootstrap token secret: %s", failureCategory(err))
 		}
+		m.reg.Record(id, vmName, exp)
 		m.log.Info("bootstrap token minted", "token_id", id,
-			"expires", exp.Format(time.RFC3339), "vm", vmID)
+			"expires", exp.Format(time.RFC3339), "vm", vmID, "name", vmName)
 		return Token{ID: id, secret: secret, Expires: exp}, nil
 	}
 	return Token{}, errors.New("create bootstrap token secret: id clashed " +

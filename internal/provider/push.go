@@ -385,7 +385,7 @@ func MinPushTokenTTL(call time.Duration) time.Duration { return 2 * pushTokenNee
 
 // token returns the VM's bootstrap token, minted on first use and again when
 // less than the refresh margin is left. It is empty when minting is off.
-func (s *Server) token(ctx context.Context, id int) (string, error) {
+func (s *Server) token(ctx context.Context, id int, name string) (string, error) {
 	if s.cfg.Tokens == nil {
 		return "", nil
 	}
@@ -400,7 +400,7 @@ func (s *Server) token(ctx context.Context, id int) (string, error) {
 	}
 	cctx, cancel := context.WithTimeout(ctx, s.cfg.CallTimeout)
 	defer cancel()
-	t, err := s.cfg.Tokens.Mint(cctx, id)
+	t, err := s.cfg.Tokens.Mint(cctx, id, name)
 	if err != nil {
 		s.m.BootstrapErrors.Inc()
 		return "", fmt.Errorf("mint bootstrap token: %w", err)
@@ -420,7 +420,7 @@ func (s *Server) pushConfig(ctx context.Context, v one.VM, ip netip.Addr) {
 		s.m.ConfigPushes.WithLabelValues(pushError).Inc()
 		s.log.Warn("config push failed", "id", v.ID, "name", v.Name, "err", err)
 	}
-	tok, err := s.token(ctx, v.ID)
+	tok, err := s.token(ctx, v.ID, v.Name)
 	if err != nil {
 		fail(err)
 		return

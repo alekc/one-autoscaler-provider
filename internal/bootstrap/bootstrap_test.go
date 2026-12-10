@@ -41,7 +41,7 @@ func created(t *testing.T, cs *fake.Clientset) []*corev1.Secret {
 
 func TestMintSecretShape(t *testing.T) {
 	cs := fake.NewSimpleClientset()
-	tok, err := newMinter(cs, 20*time.Minute, nil).Mint(context.Background(), 4242)
+	tok, err := newMinter(cs, 20*time.Minute, nil).Mint(context.Background(), 4242, "pool-a-4242")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestMintFormats(t *testing.T) {
 	seen := map[string]bool{}
 	for range 200 {
 		cs := fake.NewSimpleClientset()
-		tok, err := newMinter(cs, time.Hour, nil).Mint(context.Background(), 1)
+		tok, err := newMinter(cs, time.Hour, nil).Mint(context.Background(), 1, "pool-a-one")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -123,7 +123,7 @@ func clashing(n int) *fake.Clientset {
 
 func TestMintRetriesOnAlreadyExists(t *testing.T) {
 	cs := clashing(2)
-	tok, err := newMinter(cs, time.Hour, nil).Mint(context.Background(), 7)
+	tok, err := newMinter(cs, time.Hour, nil).Mint(context.Background(), 7, "pool-a-seven")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestMintRetriesOnAlreadyExists(t *testing.T) {
 
 func TestMintRetryExhaustion(t *testing.T) {
 	cs := clashing(10)
-	_, err := newMinter(cs, time.Hour, nil).Mint(context.Background(), 7)
+	_, err := newMinter(cs, time.Hour, nil).Mint(context.Background(), 7, "pool-a-seven")
 	if err == nil {
 		t.Fatal("want an error")
 	}
@@ -158,7 +158,7 @@ func TestMintOtherErrorIsNotRetried(t *testing.T) {
 			return true, nil, apierrors.NewForbidden(
 				schema.GroupResource{Resource: "secrets"}, "x", errors.New("no"))
 		})
-	if _, err := newMinter(cs, time.Hour, nil).Mint(context.Background(), 7); err == nil ||
+	if _, err := newMinter(cs, time.Hour, nil).Mint(context.Background(), 7, "pool-a-seven"); err == nil ||
 		!strings.Contains(err.Error(), "Forbidden") {
 		t.Fatalf("want the Forbidden reason, got %v", err)
 	}
@@ -171,7 +171,7 @@ func TestMintLogsNoSecret(t *testing.T) {
 	var buf bytes.Buffer
 	log := slog.New(slog.NewJSONHandler(&buf, nil))
 	cs := fake.NewSimpleClientset()
-	tok, err := newMinter(cs, time.Hour, log).Mint(context.Background(), 9)
+	tok, err := newMinter(cs, time.Hour, log).Mint(context.Background(), 9, "pool-a-nine")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +198,7 @@ func TestMintErrorDropsTheAPIMessage(t *testing.T) {
 			return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"},
 				"x", errors.New("admission denied: "+string(s.Data["token-secret"])))
 		})
-	_, err := newMinter(cs, time.Hour, nil).Mint(context.Background(), 7)
+	_, err := newMinter(cs, time.Hour, nil).Mint(context.Background(), 7, "pool-a-seven")
 	if err == nil {
 		t.Fatal("want an error")
 	}
@@ -215,7 +215,7 @@ func TestMintErrorWithAnUnknownReasonIsGeneric(t *testing.T) {
 			return true, nil, &apierrors.StatusError{ErrStatus: metav1.Status{
 				Status: metav1.StatusFailure, Reason: "SENTINEL-reason", Message: "SENTINEL-message"}}
 		})
-	_, err := newMinter(cs, time.Hour, nil).Mint(context.Background(), 7)
+	_, err := newMinter(cs, time.Hour, nil).Mint(context.Background(), 7, "pool-a-seven")
 	if err == nil || strings.Contains(err.Error(), "SENTINEL") ||
 		!strings.Contains(err.Error(), "request failed") {
 		t.Fatalf("want the generic category, got %v", err)

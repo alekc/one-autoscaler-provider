@@ -21,7 +21,7 @@ import (
 // failMinter fails every mint and counts the calls.
 type failMinter struct{ calls int }
 
-func (m *failMinter) Mint(context.Context, int) (bootstrap.Token, error) {
+func (m *failMinter) Mint(context.Context, int, string) (bootstrap.Token, error) {
 	m.calls++
 	return bootstrap.Token{}, errors.New("api down")
 }
@@ -83,6 +83,9 @@ func TestMintedTokenReachesUserData(t *testing.T) {
 	}
 	if s.Annotations[bootstrap.VMAnnotation] != strings.TrimPrefix(instanceID(vms[0].ID), "one://") {
 		t.Fatalf("annotation %v", s.Annotations)
+	}
+	if vm, ok := minter.Registry().Lookup(string(s.Data["token-id"])); !ok || vm != vms[0].Name {
+		t.Fatalf("registry has %q %v for the token, want %q", vm, ok, vms[0].Name)
 	}
 	if got := testutil.ToFloat64(e.s.m.BootstrapMinted); got != 1 {
 		t.Fatalf("minted counter = %v", got)
