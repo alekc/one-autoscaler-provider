@@ -10,7 +10,7 @@ import (
 const Retention = time.Hour
 
 // Registry maps the id of each token minted by this process to the name of
-// its VM. It is safe for concurrent use and lost on restart.
+// its VM and the mint time. It is safe for concurrent use and lost on restart.
 type Registry struct {
 	mu      sync.Mutex
 	now     func() time.Time
@@ -18,8 +18,8 @@ type Registry struct {
 }
 
 type entry struct {
-	vm      string
-	expires time.Time
+	vm              string
+	minted, expires time.Time
 }
 
 // NewRegistry returns an empty registry; now may be nil for the wall clock.
@@ -34,8 +34,9 @@ func (r *Registry) gone(e entry, now time.Time) bool {
 	return now.After(e.expires.Add(Retention))
 }
 
-// Record adds a token and drops every entry past its retention.
-func (r *Registry) Record(id, vm string, expires time.Time) {
+// Record adds a token and drops every entry past its retention. A reused id
+// replaces the older entry.
+func (r *Registry) Record(id, vm string, minted, expires time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.now()
@@ -44,18 +45,18 @@ func (r *Registry) Record(id, vm string, expires time.Time) {
 			delete(r.entries, k)
 		}
 	}
-	r.entries[id] = entry{vm: vm, expires: expires}
+	r.entries[id] = entry{vm: vm, minted: minted, expires: expires}
 }
 
-// Lookup returns the VM name a token id was minted for.
-func (r *Registry) Lookup(id string) (string, bool) {
+// Lookup returns the VM name a token id was minted for and the mint time.
+func (r *Registry) Lookup(id string) (vm string, minted time.Time, ok bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	e, ok := r.entries[id]
 	if !ok || r.gone(e, r.now()) {
-		return "", false
+		return "", time.Time{}, false
 	}
-	return e.vm, true
+	return e.vm, e.minted, true
 }
 
 // Len returns the number of entries held, expired or not.

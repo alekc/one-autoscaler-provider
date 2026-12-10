@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +23,8 @@ const (
 	// maxTokenTTL leaves room for clock skew under an admission policy that
 	// caps expiry at one hour after creation.
 	maxTokenTTL = 55 * time.Minute
+	// sharedNodeGroup is the usual node token group, bound to auto-approval.
+	sharedNodeGroup = "system:bootstrappers:nodes"
 )
 
 var groupRe = regexp.MustCompile(`^system:bootstrappers:[a-z0-9:-]{0,255}[a-z0-9]$`)
@@ -186,7 +189,7 @@ func parseSettings(args []string, env func(string) string, readFile func(string)
 			"get/list/watch and approval)")
 	tokenTTL := f.dur("bootstrap-token-ttl", 0,
 		"lifetime of a per-VM bootstrap token, 1m to 55m; 0 disables minting")
-	tokenGroups := f.str("bootstrap-token-groups", "system:bootstrappers:nodes",
+	tokenGroups := f.str("bootstrap-token-groups", sharedNodeGroup,
 		"auth-extra-groups of each bootstrap token, comma separated")
 	if err := f.fs.Parse(args); err != nil {
 		return nil, err
@@ -255,6 +258,11 @@ func parseSettings(args []string, env func(string) string, readFile func(string)
 		// The registry of approvable tokens is filled by minting.
 		errs = append(errs, errors.New("--csr-approve-client needs per-VM bootstrap "+
 			"tokens: set --bootstrap-token-ttl"))
+	}
+	if s.CSRApproveClient && slices.Contains(s.BootstrapGroups, sharedNodeGroup) {
+		errs = append(errs, fmt.Errorf("--csr-approve-client needs --bootstrap-token-groups "+
+			"without %s: clusters auto-approve that group's client CSRs for any node name",
+			sharedNodeGroup))
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err

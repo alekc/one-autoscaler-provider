@@ -281,7 +281,7 @@ missing.
 | `--node-gc` | `false` | delete pool Nodes whose VM is gone (see Node GC) |
 | `--node-gc-notready` | `10m` | how long a Node's Ready condition must be non-True before Node GC may delete it |
 | `--csr-approve` | `false` | approve kubelet serving CSRs of pool Nodes whose IP SANs are their VM's NIC addresses (see Kubelet serving CSRs) |
-| `--csr-approve-client` | `false` | approve node client CSRs made with a bootstrap token this process minted, only for that token's VM name; needs `--bootstrap-token-ttl` (see Client CSR approval) |
+| `--csr-approve-client` | `false` | approve node client CSRs made with a bootstrap token this process minted, only for that token's VM name; needs `--bootstrap-token-ttl` and `--bootstrap-token-groups` without `system:bootstrappers:nodes` (see Client CSR approval) |
 | `--bootstrap-token-ttl` | `0` | lifetime of a per-VM bootstrap token, from `1m` to `55m` (headroom for clock skew under an admission policy capping expiry at one hour); with `talos-api` the floor is also 2 x (2 x `--call-timeout` + 10s), 140s at the default; `0` turns minting off (see Bootstrap tokens) |
 | `--bootstrap-token-groups` | `system:bootstrappers:nodes` | `auth-extra-groups` of each token, comma separated; every item must match `^system:bootstrappers:[a-z0-9:-]{0,255}[a-z0-9]$` |
 
@@ -437,14 +437,17 @@ id. Metrics:
 Outside this feature: that the kubelet holding `system:node:<name>` really
 runs on the VM of that name. That binding is made when the node gets its
 client certificate (bootstrap token and node-client CSR approval, see
-Bootstrap tokens and Client CSR approval). Whoever holds a pool node's client credential can get a
-serving certificate for that node's own addresses, and no others.
+Bootstrap tokens and Client CSR approval). Whoever holds a pool node's
+client credential can get a serving certificate for that node's own
+addresses, and no others.
 
 A cluster-wide approver for the same signer must not approve pool usernames,
 or it approves what this one leaves Pending. A ValidatingAdmissionPolicy on
 `certificatesigningrequests/approval` can enforce the split: only the
-provider's service account may approve `system:node:<name-prefix>*`, and it
-may approve nothing else.
+provider's service account may approve `kubernetes.io/kubelet-serving`
+requests of `system:node:<name-prefix>*`, and it may approve nothing else
+but, with `--csr-approve-client`, the pool client requests described under
+Client CSR approval, whose policy rules are listed there.
 
 RBAC (not shipped in the Helm chart; bind it to the server's service
 account):
@@ -484,15 +487,17 @@ requests itself, and only for the right name. The cluster side:
 - set `--bootstrap-token-groups` to a group of its own, for example
   `system:bootstrappers:one-autoscaler`, and bind no node-client
   auto-approval role to that group, nor to `system:bootstrappers`, the group
-  every bootstrap token carries;
+  every bootstrap token carries. The provider refuses to start with
+  `--csr-approve-client` while the list holds `system:bootstrappers:nodes`,
+  the flag's default, and the chart refuses to render;
 - keep the pool group able to create CSRs (the `system:node-bootstrapper`
   ClusterRole) so the kubelet can ask;
-- grant the RBAC below.
+- grant the RBAC and run the admission policy below.
 
 It needs per-VM tokens (`--bootstrap-token-ttl` above zero), and the
 provider refuses to start without them: every token it mints is recorded in
-memory as token id and VM name, at the first mint and at every re-mint. The
-approver watches CSRs of that signer and handles those whose
+memory as token id, VM name and mint time, at the first mint and at every
+re-mint. The approver watches CSRs of that signer and handles those whose
 `spec.username` is `system:bootstrap:<id>`. A request whose token id is not
 recorded and whose groups lack a `--bootstrap-token-groups` group is
 another node's (a static worker's) and is ignored. Otherwise it approves a
@@ -502,14 +507,18 @@ never denies anything.
 - the request is not approved, denied or failed already, and was created
   less than 10 minutes ago;
 - `<id>` was minted by this process; call its VM's name X;
+- the request was created no earlier than one minute (clock skew) before
+  that mint, so a request made with an older token that had the same id is
+  not approved for X (`stale_token`);
 - `spec.groups` contains every group of `--bootstrap-token-groups`;
+- X starts with `--name-prefix`;
 - the PEM `CERTIFICATE REQUEST` parses (ECDSA or RSA) and its signature is
   valid;
 - the subject is exactly common name `system:node:X` and organization
-  `system:nodes`, one of each, and no other attribute;
+  `system:nodes`, one attribute of each, and no other attribute;
 - there is no DNS, IP, email or URI SAN (other extensions are not checked);
-- the usages contain `client auth` and are a subset of `client auth`,
-  `digital signature` and `key encipherment`;
+- the usages contain `client auth` and `digital signature`, optionally
+  `key encipherment`, and nothing else;
 - `spec.expirationSeconds` is unset or at most 367 days.
 
 So one pool VM's token gets a client certificate for that VM's node name
@@ -529,13 +538,14 @@ Each request left Pending is logged once at info with the reason and the
 token id, and counted. The approval condition has the reason
 `OneAutoscalerProviderApprove` and a message naming the VM. A failed
 approval write is retried inside the 10 minutes and counted in
-`one_autoscaler_csr_errors_total`, as for serving CSRs; one still failing
-when the window closes ends as `too_old`. Metrics:
+`one_autoscaler_csr_errors_total`, as for serving CSRs. One still failing
+when the window closes is logged as `csr approval gave up` and counted
+there (once more after conflicts), not as a rejection. Metrics:
 
 - `one_autoscaler_csr_client_approved_total`;
 - `one_autoscaler_csr_client_rejected_total{reason}`, requests left Pending:
-  `unknown_token`, `too_old`, `groups`, `invalid_request`, `subject`,
-  `sans`, `usages`, `expiration`.
+  `unknown_token`, `stale_token`, `too_old`, `groups`, `invalid_request`,
+  `subject`, `sans`, `usages`, `expiration`.
 
 `--csr-approve` and `--csr-approve-client` are independent; either starts
 the approver. RBAC (not shipped in the Helm chart; one ClusterRole may list
@@ -558,6 +568,30 @@ rules:
     resourceNames: [kubernetes.io/kube-apiserver-client-kubelet]
     verbs: [approve]
 ```
+
+Admission policy. CEL cannot read the common name inside the request, but
+it can check everything around it, and that keeps both a stray binding and
+a stolen provider credential from widening the approval. Run a
+ValidatingAdmissionPolicy on UPDATE of `certificatesigningrequests/approval`
+with these rules (the pool group is the one in `--bootstrap-token-groups`):
+
+- the provider's service account may add an Approved condition to a
+  `kubernetes.io/kube-apiserver-client-kubelet` request only when
+  `spec.username` starts with `system:bootstrap:` and `spec.groups`
+  contains the pool group (with `--csr-approve`, also to the serving
+  requests above), and to nothing else;
+- every other user, kube-controller-manager included, may not add an
+  Approved condition to a request whose `spec.groups` contains the pool
+  group. Denying one stays possible.
+
+Rollout order: first the cluster side (the RBAC, the admission policy, and
+the CSR create right of the pool group), then the token group change
+(`--bootstrap-token-groups`) and `--csr-approve-client` together, in one
+provider rollout, since the provider refuses the flag while the old group
+is set. Tokens minted before that rollout keep the old
+group until they expire (at most the TTL), and their nodes join the old
+way meanwhile. Roll back in reverse: the provider first, flag off and the
+old group together, then the policy and the RBAC.
 
 ## Bootstrap tokens
 

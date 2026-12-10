@@ -84,7 +84,7 @@ func TestMintedTokenReachesUserData(t *testing.T) {
 	if s.Annotations[bootstrap.VMAnnotation] != strings.TrimPrefix(instanceID(vms[0].ID), "one://") {
 		t.Fatalf("annotation %v", s.Annotations)
 	}
-	if vm, ok := minter.Registry().Lookup(string(s.Data["token-id"])); !ok || vm != vms[0].Name {
+	if vm, _, ok := minter.Registry().Lookup(string(s.Data["token-id"])); !ok || vm != vms[0].Name {
 		t.Fatalf("registry has %q %v for the token, want %q", vm, ok, vms[0].Name)
 	}
 	if got := testutil.ToFloat64(e.s.m.BootstrapMinted); got != 1 {

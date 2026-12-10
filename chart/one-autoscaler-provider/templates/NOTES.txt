@@ -14,7 +14,8 @@ CSR approval is on: bind a ClusterRole with certificatesigningrequests get, list
 certificatesigningrequests/approval update, and signers approve on resourceNames
 kubernetes.io/kubelet-serving to the ServiceAccount {{ .Release.Namespace }}/{{ include "oap.serviceAccountName" . }}.
 This chart ships no RBAC. Keep any cluster-wide approver for that signer off the pool
-usernames (system:node:{{ index .Values.args "name-prefix" }}*), for example with a
+usernames (system:node:{{ index .Values.args "name-prefix" }}*), and the provider off everything
+else but those and, with args.csr-approve-client, the pool client requests, for example with a
 ValidatingAdmissionPolicy on certificatesigningrequests/approval (see the chart README).
 {{- end }}
 {{- if eq (include "oap.csrApproveClient" .) "true" }}
@@ -24,6 +25,7 @@ certificatesigningrequests/approval update, and signers approve on resourceNames
 kubernetes.io/kube-apiserver-client-kubelet to the ServiceAccount {{ .Release.Namespace }}/{{ include "oap.serviceAccountName" . }}.
 This chart ships no RBAC. Put the pool tokens in a group (bootstrapToken.groups) that no
 node-client auto-approval binding covers, or the cluster approves any node name for them.
+Run the ValidatingAdmissionPolicy from the chart README: only the provider approves pool-group client CSRs.
 {{- end }}
 {{- if .Values.bootstrapToken.ttl }}
 

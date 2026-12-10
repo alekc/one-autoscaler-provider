@@ -10,18 +10,21 @@
   pool tokens moved to a group of their own (for example
   `system:bootstrappers:one-autoscaler`) and no auto-approval for it, the
   provider approves a `kubernetes.io/kube-apiserver-client-kubelet` CSR from
-  `system:bootstrap:<id>` only when it minted `<id>`, the groups carry every
-  `--bootstrap-token-groups` group, the request is signed, its subject is
-  exactly `system:node:<that VM's name>` in `system:nodes`, it has no SAN,
-  its usages include `client auth` within `client auth`, `digital
-  signature` and `key encipherment`, and it is under 10 minutes old. It never
-  denies. Needs `--bootstrap-token-ttl`; the startup and the chart render
-  refuse it otherwise. The token id to VM name record lives in memory, one
-  hour past each token's expiry, and is lost on restart, which leaves such a
-  request Pending. Metrics `one_autoscaler_csr_client_approved_total` and
-  `one_autoscaler_csr_client_rejected_total{reason}`. RBAC: approve on the
-  signer `kubernetes.io/kube-apiserver-client-kubelet`, documented in the
-  READMEs.
+  `system:bootstrap:<id>` only when it minted `<id>` no more than a minute
+  after the request was created, the groups carry every
+  `--bootstrap-token-groups` group, the VM name has the pool prefix, the
+  request is signed, its subject is exactly `system:node:<that VM's name>` in
+  `system:nodes`, it has no SAN, its usages are `client auth` and `digital
+  signature`, optionally with `key encipherment`, and it is under 10 minutes
+  old. It never denies. Needs `--bootstrap-token-ttl` and
+  `--bootstrap-token-groups` without `system:bootstrappers:nodes`; the
+  startup and the chart render refuse it otherwise. The token id to VM name
+  and mint time record lives in memory, one hour past each token's expiry,
+  and is lost on restart, which leaves such a request Pending. Metrics
+  `one_autoscaler_csr_client_approved_total` and
+  `one_autoscaler_csr_client_rejected_total{reason}`. RBAC (approve on the
+  signer `kubernetes.io/kube-apiserver-client-kubelet`), the admission
+  policy rules and the rollout order are documented in the READMEs.
 - `--pool-taint-effect` (default `NoSchedule`): the pool taint's effect on
   the template node cluster-autoscaler simulates. `PreferNoSchedule` lets any
   pending pod that otherwise fits scale the pool up; set the same effect in the Talos worker config.

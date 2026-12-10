@@ -20,7 +20,7 @@ annotations:
       url: https://github.com/alekc/one-autoscaler-provider
   artifacthub.io/changes: |
     - kind: added
-      description: args.csr-approve-client approves the node client CSRs of the provider's own bootstrap tokens, for the token's VM name only; needs bootstrapToken.ttl
+      description: args.csr-approve-client approves the node client CSRs of the provider's own bootstrap tokens, for the token's VM name only; needs bootstrapToken.ttl and bootstrapToken.groups without system:bootstrappers:nodes
     - kind: added
       description: args.csr-approve turns on kubelet serving CSR approval for pool Nodes, with the ServiceAccount token and API server egress
     - kind: added

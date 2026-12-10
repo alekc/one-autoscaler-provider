@@ -124,6 +124,11 @@ jobs:
           # client CSR approval needs per-VM tokens
           expect_fail_msg "bootstrapToken.ttl" -f chart/ci-values-bootstrap.yaml \
             --set bootstrapToken.ttl=
+          # ... and a pool group of its own, not the auto-approved node group
+          expect_fail_msg "bootstrapToken.groups" -f chart/ci-values-bootstrap.yaml \
+            --set bootstrapToken.groups=
+          expect_fail_msg "bootstrapToken.groups" -f chart/ci-values-bootstrap.yaml \
+            --set-string 'bootstrapToken.groups=system:bootstrappers:one-autoscaler\,system:bootstrappers:nodes'
           out=$(helm template x "$c" -n ns -f chart/ci-values-bootstrap.yaml)
           grep -q -- "--csr-approve-client=true" <<<"$out" || {
             echo "missing the client approval arg"; exit 1; }

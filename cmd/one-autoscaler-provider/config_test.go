@@ -92,9 +92,24 @@ func TestParseSettingsCSRApprove(t *testing.T) {
 }
 
 func TestParseSettingsCSRApproveClient(t *testing.T) {
-	_, err := parseSettings(append(fullArgs(), "--csr-approve-client"), noEnv, readOK)
+	_, err := parseSettings(append(fullArgs(), "--csr-approve-client",
+		"--bootstrap-token-groups=system:bootstrappers:one-autoscaler"), noEnv, readOK)
 	if err == nil || !strings.Contains(err.Error(), "--bootstrap-token-ttl") {
 		t.Fatalf("client approval without minting: want a ttl error, got %v", err)
+	}
+	for _, groups := range []string{"", "system:bootstrappers:one-autoscaler,system:bootstrappers:nodes"} {
+		args := append(fullArgs(), "--csr-approve-client", "--bootstrap-token-ttl=20m")
+		if groups != "" {
+			args = append(args, "--bootstrap-token-groups="+groups)
+		}
+		_, err = parseSettings(args, noEnv, readOK)
+		if err == nil || !strings.Contains(err.Error(), "system:bootstrappers:nodes") {
+			t.Fatalf("groups %q: want a shared group error, got %v", groups, err)
+		}
+	}
+	// Without client approval the shared group stays allowed.
+	if _, err = parseSettings(append(fullArgs(), "--bootstrap-token-ttl=20m"), noEnv, readOK); err != nil {
+		t.Fatal(err)
 	}
 	s, err := parseSettings(append(fullArgs(), "--csr-approve-client",
 		"--bootstrap-token-ttl=20m", "--bootstrap-token-groups=system:bootstrappers:one-autoscaler"),
@@ -109,7 +124,8 @@ func TestParseSettingsCSRApproveClient(t *testing.T) {
 	}
 	env := func(k string) string {
 		return map[string]string{"ONE_AUTOSCALER_CSR_APPROVE_CLIENT": "true",
-			"ONE_AUTOSCALER_BOOTSTRAP_TOKEN_TTL": "20m"}[k]
+			"ONE_AUTOSCALER_BOOTSTRAP_TOKEN_TTL":    "20m",
+			"ONE_AUTOSCALER_BOOTSTRAP_TOKEN_GROUPS": "system:bootstrappers:one-autoscaler"}[k]
 	}
 	if s, err = parseSettings(fullArgs(), env, readOK); err != nil || !s.CSRApproveClient {
 		t.Fatalf("env ONE_AUTOSCALER_CSR_APPROVE_CLIENT=true: %v %+v", err, s)

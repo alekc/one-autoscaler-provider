@@ -43,6 +43,9 @@ const (
 	// giveUpAfter bounds the retries of a request, from its creation.
 	giveUpAfter   = 10 * time.Minute
 	approveReason = "OneAutoscalerProviderApprove"
+	// mintSkew is the clock skew allowed between a CSR's creation time, set
+	// by the API server, and the provider's record of the token's mint.
+	mintSkew = time.Minute
 )
 
 // Reasons a request is left Pending, the values of the reason label.
@@ -59,6 +62,7 @@ const (
 	ReasonVMNotFound     = "vm_not_found"
 	ReasonVMNotActive    = "vm_not_active"
 	ReasonUnknownToken   = "unknown_token"
+	ReasonStaleToken     = "stale_token"
 	ReasonTooOld         = "too_old"
 )
 
@@ -70,7 +74,7 @@ var reasons = []string{
 
 var clientReasons = []string{
 	ReasonInvalidRequest, ReasonSubject, ReasonGroups, ReasonUsages, ReasonSANs,
-	ReasonExpiration, ReasonUnknownToken, ReasonTooOld,
+	ReasonExpiration, ReasonUnknownToken, ReasonStaleToken, ReasonTooOld,
 }
 
 var allowedUsages = []certv1.KeyUsage{
@@ -93,9 +97,9 @@ type Listing interface {
 }
 
 // Tokens resolves the id of a bootstrap token this process minted to the
-// name of its VM (bootstrap.Registry).
+// name of its VM and the mint time (bootstrap.Registry).
 type Tokens interface {
-	Lookup(id string) (vmName string, ok bool)
+	Lookup(id string) (vmName string, minted time.Time, ok bool)
 }
 
 // Config selects the requests the approver handles.
@@ -193,6 +197,9 @@ type Approver struct {
 	// done holds requests already reported as not approved, so a relist
 	// does not log and count them again. Pruned on delete.
 	done map[types.UID]bool
+	// failed holds requests whose approval write failed and is retried; the
+	// value is true when the last failure was a conflict.
+	failed map[types.UID]bool
 }
 
 // New builds an approver with one informer per enabled signer. tokens may be
@@ -217,7 +224,7 @@ func New(cfg Config, client kubernetes.Interface, vms Listing, tokens Tokens,
 		queue: workqueue.NewTypedRateLimitingQueueWithConfig(
 			workqueue.NewTypedItemExponentialFailureRateLimiter[string](time.Second, 30*time.Second),
 			workqueue.TypedRateLimitingQueueConfig[string]{Name: "csr-approve"}),
-		done: map[types.UID]bool{},
+		done: map[types.UID]bool{}, failed: map[types.UID]bool{},
 	}
 	var signers []string
 	if cfg.Serving {
@@ -256,6 +263,7 @@ func (a *Approver) forget(obj any) {
 	if csr, ok := obj.(*certv1.CertificateSigningRequest); ok {
 		a.mu.Lock()
 		delete(a.done, csr.UID)
+		delete(a.failed, csr.UID)
 		a.mu.Unlock()
 	}
 }
@@ -358,15 +366,27 @@ func (a *Approver) handleClient(ctx context.Context, csr *certv1.CertificateSign
 		a.log.Debug("client csr not made with a bootstrap token ignored", "csr", csr.Name)
 		return false
 	}
-	vm, known := a.tokens.Lookup(id)
+	vm, minted, known := a.tokens.Lookup(id)
 	pool := containsAll(csr.Spec.Groups, a.cfg.TokenGroups)
 	if !known && !pool {
 		a.log.Debug("client csr of a non-pool token ignored", "csr", csr.Name)
 		return false
 	}
-	v := a.checkClient(csr, vm, known, pool)
+	// A write that kept failing ends as a give-up, as on the serving path.
+	if conflict, ok := a.lastFailure(csr.UID); ok && !a.inWindow(csr) {
+		a.giveUp(csr, vm, conflict)
+		return false
+	}
+	v := a.checkClient(csr, tokenRecord{vm: vm, minted: minted, known: known}, pool)
 	v.attrs = append(v.attrs, "token_id", id)
 	return a.decide(ctx, csr, vm, v, counters{a.m.ClientApproved, a.m.ClientRejected})
+}
+
+// tokenRecord is what the registry holds for the token of a request.
+type tokenRecord struct {
+	vm     string
+	minted time.Time
+	known  bool
 }
 
 // decide approves the request when v has no reason, and otherwise retries it
@@ -406,6 +426,22 @@ func (a *Approver) markDone(uid types.UID) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.done[uid] = true
+	delete(a.failed, uid)
+}
+
+func (a *Approver) markFailed(uid types.UID, conflict bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.failed[uid] = conflict
+}
+
+// lastFailure reports whether an approval write of the request failed, and
+// whether that failure was a conflict.
+func (a *Approver) lastFailure(uid types.UID) (conflict, ok bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	conflict, ok = a.failed[uid]
+	return conflict, ok
 }
 
 // finished reports a request that is approved, denied, failed or issued.
@@ -525,30 +561,37 @@ func parseRequest(csr *certv1.CertificateSigningRequest, node string) (*x509.Cer
 	return req, verdict{}
 }
 
-// checkClient returns an empty reason when the client request of a token
-// minted for vm may be approved. known and pool are the token lookups.
-func (a *Approver) checkClient(csr *certv1.CertificateSigningRequest, vm string, known, pool bool) verdict {
+// checkClient returns an empty reason when the client request of the token
+// tok may be approved; pool reports the token groups in spec.groups.
+func (a *Approver) checkClient(csr *certv1.CertificateSigningRequest, tok tokenRecord, pool bool) verdict {
 	bad := func(reason, detail string) verdict { return verdict{reason: reason, detail: detail} }
 	switch {
 	case !a.inWindow(csr):
 		return bad(ReasonTooOld, "created more than "+giveUpAfter.String()+" ago")
-	case !known:
+	case !tok.known:
 		return bad(ReasonUnknownToken, "token not minted by this process")
+	case csr.CreationTimestamp.Time.Before(tok.minted.Add(-mintSkew)):
+		// The id was reused: an earlier token of that id made this request.
+		return bad(ReasonStaleToken, "request older than the token's mint at "+
+			tok.minted.UTC().Format(time.RFC3339))
 	case !pool:
 		return bad(ReasonGroups, "requester lacks a bootstrap token group")
+	case !strings.HasPrefix(tok.vm, a.cfg.Prefix):
+		return bad(ReasonSubject, "token VM name lacks the pool prefix")
 	}
 	req, detail := decodeRequest(csr)
 	if req == nil {
 		return bad(ReasonInvalidRequest, detail)
 	}
-	if d := clientSubject(req, nodeUserPrefix+vm); d != "" {
+	if d := clientSubject(req, nodeUserPrefix+tok.vm); d != "" {
 		return bad(ReasonSubject, d)
 	}
 	if len(req.DNSNames)+len(req.IPAddresses)+len(req.EmailAddresses)+len(req.URIs) > 0 {
 		return bad(ReasonSANs, "client request with a SAN")
 	}
-	if !slices.Contains(csr.Spec.Usages, certv1.UsageClientAuth) {
-		return bad(ReasonUsages, "client auth usage missing")
+	if !slices.Contains(csr.Spec.Usages, certv1.UsageClientAuth) ||
+		!slices.Contains(csr.Spec.Usages, certv1.UsageDigitalSignature) {
+		return bad(ReasonUsages, "client auth or digital signature usage missing")
 	}
 	for _, u := range csr.Spec.Usages {
 		if !slices.Contains(allowedClientUsages, u) {
@@ -558,7 +601,7 @@ func (a *Approver) checkClient(csr *certv1.CertificateSigningRequest, vm string,
 	if e := csr.Spec.ExpirationSeconds; e != nil && *e > maxExpirationSeconds {
 		return bad(ReasonExpiration, fmt.Sprintf("expirationSeconds %d", *e))
 	}
-	return verdict{msg: "one-autoscaler-provider minted the bootstrap token for VM " + vm}
+	return verdict{msg: "one-autoscaler-provider minted the bootstrap token for VM " + tok.vm}
 }
 
 // clientSubject returns why the subject is not exactly CN=cn, O=system:nodes,
@@ -570,17 +613,19 @@ func clientSubject(req *x509.CertificateRequest, cn string) string {
 	if !slices.Equal(req.Subject.Organization, []string{nodesGroup}) {
 		return "organization is not exactly " + nodesGroup
 	}
-	cns := 0
+	cns, orgs := 0, 0
 	for _, at := range req.Subject.Names {
 		switch {
 		case at.Type.Equal(oidCommonName):
 			cns++
-		case !at.Type.Equal(oidOrganization):
+		case at.Type.Equal(oidOrganization):
+			orgs++
+		default:
 			return "subject attribute " + at.Type.String() + " not allowed"
 		}
 	}
-	if cns != 1 {
-		return "more than one common name"
+	if cns != 1 || orgs != 1 {
+		return fmt.Sprintf("%d common names and %d organizations, want one of each", cns, orgs)
 	}
 	return ""
 }
@@ -623,13 +668,19 @@ func (a *Approver) approve(ctx context.Context, csr *certv1.CertificateSigningRe
 		a.log.Warn("csr approval failed", "csr", csr.Name, "err", err)
 	}
 	if a.inWindow(csr) {
+		a.markFailed(csr.UID, conflict)
 		return true
 	}
+	a.giveUp(csr, node, conflict)
+	return false
+}
+
+// giveUp ends the retries of a request whose approval write kept failing.
+func (a *Approver) giveUp(csr *certv1.CertificateSigningRequest, node string, conflict bool) {
 	a.markDone(csr.UID)
 	if conflict {
-		// A transient failure was counted above; a conflict was not.
+		// A transient failure was counted when it happened; a conflict was not.
 		a.m.Errors.Inc()
 	}
 	a.log.Info("csr approval gave up", "csr", csr.Name, "node", node)
-	return false
 }

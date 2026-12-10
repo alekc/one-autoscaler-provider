@@ -84,6 +84,9 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if and (eq (include "oap.csrApproveClient" .) "true") (not .Values.bootstrapToken.ttl) }}
 {{- fail "args.csr-approve-client approves only tokens the provider minted: set bootstrapToken.ttl" }}
 {{- end }}
+{{- if and (eq (include "oap.csrApproveClient" .) "true") (or (not .Values.bootstrapToken.groups) (has "system:bootstrappers:nodes" (splitList "," .Values.bootstrapToken.groups))) }}
+{{- fail "args.csr-approve-client needs bootstrapToken.groups set, without system:bootstrappers:nodes: that group's client CSRs are auto-approved for any node name" }}
+{{- end }}
 {{- if and (eq (include "oap.talosAPI" .) "true") .Values.networkPolicy.enabled (not .Values.networkPolicy.talosAPI) }}
 {{- fail "workerConfigDelivery=talos-api with networkPolicy.enabled needs networkPolicy.talosAPI: the CIDRs of the pool VMs and port 50000, or the push is blocked" }}
 {{- end }}

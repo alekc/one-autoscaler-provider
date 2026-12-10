@@ -156,6 +156,8 @@ func (m *Minter) Mint(ctx context.Context, vmID int, vmName string) (Token, erro
 		if err != nil {
 			return Token{}, fmt.Errorf("bootstrap token secret: %w", err)
 		}
+		// The token is usable no earlier than this create call.
+		minted := m.now()
 		_, err = m.secrets.Create(ctx, m.secretFor(id, secret, exp, vmID), metav1.CreateOptions{})
 		if apierrors.IsAlreadyExists(err) {
 			continue
@@ -168,7 +170,7 @@ func (m *Minter) Mint(ctx context.Context, vmID int, vmName string) (Token, erro
 			}
 			return Token{}, fmt.Errorf("create bootstrap token secret: %s", failureCategory(err))
 		}
-		m.reg.Record(id, vmName, exp)
+		m.reg.Record(id, vmName, minted, exp)
 		m.log.Info("bootstrap token minted", "token_id", id,
 			"expires", exp.Format(time.RFC3339), "vm", vmID, "name", vmName)
 		return Token{ID: id, secret: secret, Expires: exp}, nil

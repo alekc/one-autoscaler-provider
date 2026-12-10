@@ -295,7 +295,7 @@ func TestPushSendsPatchedYAMLWithProviderIDAndToken(t *testing.T) {
 			name = v.Name
 		}
 	}
-	if vm, ok := pe.minter.Registry().Lookup(string(d["token-id"])); !ok || name == "" || vm != name {
+	if vm, _, ok := pe.minter.Registry().Lookup(string(d["token-id"])); !ok || name == "" || vm != name {
 		t.Fatalf("registry has %q %v for the token, want %q", vm, ok, name)
 	}
 	if m := pe.talos.Modes(); len(m) != 1 || m[0].String() != "AUTO" {

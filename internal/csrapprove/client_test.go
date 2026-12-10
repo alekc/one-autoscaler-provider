@@ -7,6 +7,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"log/slog"
+	"net/url"
 	"sync"
 	"testing"
 	"time"
@@ -14,7 +15,11 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	certv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 const (
@@ -33,14 +38,25 @@ var rsaKey = sync.OnceValue(func() *rsa.PrivateKey {
 })
 
 // fakeTokens stands in for bootstrap.Registry.
-type fakeTokens map[string]string
+type fakeTokens map[string]tokenRecord
 
-func (f fakeTokens) Lookup(id string) (string, bool) {
-	vm, ok := f[id]
-	return vm, ok
+func (f fakeTokens) Lookup(id string) (string, time.Time, bool) {
+	r, ok := f[id]
+	return r.vm, r.minted, ok
 }
 
-func minted() fakeTokens { return fakeTokens{tokenID: nodeName, otherToken: otherVM} }
+// minted holds the pool tokens, minted ten seconds before the requests.
+func minted() fakeTokens {
+	at := created.Add(-10 * time.Second)
+	return fakeTokens{
+		tokenID:     {vm: nodeName, minted: at, known: true},
+		otherToken:  {vm: otherVM, minted: at, known: true},
+		"reused":    {vm: nodeName, minted: created.Add(mintSkew + time.Second), known: true},
+		"skewed":    {vm: nodeName, minted: created.Add(mintSkew), known: true},
+		"nopool":    {vm: "static-1", minted: at, known: true},
+		"staticvm1": {vm: "static-" + nodeName, minted: at, known: true},
+	}
+}
 
 // validClient is the node client request a pool kubelet sends with its
 // bootstrap token.
@@ -76,7 +92,22 @@ func TestHandleClient(t *testing.T) {
 		}, ok: true},
 		{name: "client auth alone", mut: func(s *spec) {
 			s.usages = []certv1.KeyUsage{certv1.UsageClientAuth}
+		}, reason: ReasonUsages},
+		{name: "client auth and key encipherment", mut: func(s *spec) {
+			s.usages = []certv1.KeyUsage{certv1.UsageKeyEncipherment, certv1.UsageClientAuth}
+		}, reason: ReasonUsages},
+		{name: "token minted after the request", mut: func(s *spec) {
+			s.user = "system:bootstrap:reused"
+		}, reason: ReasonStaleToken},
+		{name: "token minted within the skew after the request", mut: func(s *spec) {
+			s.user = "system:bootstrap:skewed"
 		}, ok: true},
+		{name: "token VM outside the pool prefix", mut: func(s *spec) {
+			s.user, s.cn = "system:bootstrap:nopool", "system:node:static-1"
+		}, reason: ReasonSubject},
+		{name: "token VM with the prefix inside its name", mut: func(s *spec) {
+			s.user, s.cn = "system:bootstrap:staticvm1", "system:node:static-"+nodeName
+		}, reason: ReasonSubject},
 		{name: "expirationSeconds at bound",
 			mut: func(s *spec) { s.exp = i32(maxExpirationSeconds) }, ok: true},
 		{name: "unknown token id in the pool group",
@@ -110,6 +141,17 @@ func TestHandleClient(t *testing.T) {
 			s.extraNames = []pkix.AttributeTypeAndValue{
 				{Type: cn, Value: "system:node:" + otherVM}, {Type: cn, Value: username}}
 		}, reason: ReasonSubject},
+		{name: "second organization attribute", mut: func(s *spec) {
+			s.org = nil
+			o := asn1.ObjectIdentifier{2, 5, 4, 10}
+			s.extraNames = []pkix.AttributeTypeAndValue{
+				{Type: o, Value: "system:nodes"}, {Type: o, Value: "system:nodes"}}
+		}, reason: ReasonSubject},
+		{name: "organization as an extra name", mut: func(s *spec) {
+			s.org = nil
+			s.extraNames = []pkix.AttributeTypeAndValue{
+				{Type: asn1.ObjectIdentifier{2, 5, 4, 10}, Value: "system:nodes"}}
+		}, ok: true},
 		{name: "unknown subject attribute", mut: func(s *spec) {
 			s.extraNames = []pkix.AttributeTypeAndValue{
 				{Type: asn1.ObjectIdentifier{2, 5, 4, 5}, Value: "1"}}
@@ -118,6 +160,9 @@ func TestHandleClient(t *testing.T) {
 		{name: "ip SAN", mut: func(s *spec) { s.ips = []string{"192.0.2.10"} }, reason: ReasonSANs},
 		{name: "email SAN",
 			mut: func(s *spec) { s.emails = []string{"a@example.com"} }, reason: ReasonSANs},
+		{name: "uri SAN", mut: func(s *spec) {
+			s.uris = []*url.URL{{Scheme: "spiffe", Host: "example.org", Path: "/x"}}
+		}, reason: ReasonSANs},
 		{name: "server auth usage", mut: func(s *spec) {
 			s.usages = append(s.usages, certv1.UsageServerAuth)
 		}, reason: ReasonUsages},
@@ -227,6 +272,68 @@ func TestClientRejectionCountedOnce(t *testing.T) {
 	}
 	if got := testutil.ToFloat64(e.a.m.ClientRejected.WithLabelValues(ReasonSubject)); got != 1 {
 		t.Fatalf("client rejected{subject} = %v, want 1", got)
+	}
+}
+
+// A client approval write still failing when the window closes is a
+// give-up counted in errors, not a too_old rejection.
+func TestClientWriteGiveUp(t *testing.T) {
+	gr := schema.GroupResource{Group: "certificates.k8s.io", Resource: "certificatesigningrequests"}
+	for _, c := range []struct {
+		name   string
+		err    error
+		errors float64 // after the give-up
+	}{
+		{"transient", apierrors.NewInternalError(context.DeadlineExceeded), 1},
+		{"conflict", apierrors.NewConflict(gr, "csr-1", nil), 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			csr := validClient().csr(t)
+			e := newClientEnv(t, csr)
+			e.cs.PrependReactor("update", "certificatesigningrequests",
+				func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, c.err })
+			if !e.a.handle(context.Background(), csr) {
+				t.Fatal("a failed write inside the window must retry")
+			}
+			e.now = created.Add(giveUpAfter)
+			if e.a.handle(context.Background(), csr) {
+				t.Fatal("must give up after the window")
+			}
+			e.a.handle(context.Background(), csr)
+			if got := testutil.ToFloat64(e.a.m.Errors); got != c.errors {
+				t.Fatalf("errors = %v, want %v", got, c.errors)
+			}
+			for _, r := range clientReasons {
+				if got := testutil.ToFloat64(e.a.m.ClientRejected.WithLabelValues(r)); got != 0 {
+					t.Errorf("client rejected{%s} = %v after a write give-up", r, got)
+				}
+			}
+			if n := len(e.writes()); n != 1 {
+				t.Fatalf("%d write attempts, want 1", n)
+			}
+		})
+	}
+}
+
+// With only serving approval on, a client CSR of a pool token is ignored.
+func TestServingOnlyIgnoresClientCSR(t *testing.T) {
+	csr := validClient().csr(t)
+	e := newEnv(t, csr)
+	if e.a.handle(context.Background(), csr) {
+		t.Fatal("must not retry")
+	}
+	if len(e.writes()) != 0 || e.vms.calls != 0 {
+		t.Fatal("a client CSR was evaluated with client approval off")
+	}
+	for _, r := range clientReasons {
+		if testutil.ToFloat64(e.a.m.ClientRejected.WithLabelValues(r)) != 0 {
+			t.Errorf("client rejected{%s} counted", r)
+		}
+	}
+	for _, r := range reasons {
+		if e.rejected(r) != 0 {
+			t.Errorf("serving rejected{%s} counted", r)
+		}
 	}
 }
 
