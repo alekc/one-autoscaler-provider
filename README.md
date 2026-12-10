@@ -525,6 +525,12 @@ So one pool VM's token gets a client certificate for that VM's node name
 and no other, and a token minted for another pool VM gets that VM's name
 only.
 
+The mint time is read from the provider's clock and the creation time from
+the API server's. The provider's clock must not run ahead of the API
+server's by more than the one minute of slack plus a VM's boot time (mint
+to CSR), or a legitimate request is left Pending as `stale_token`, which is
+final. Keep both on NTP.
+
 A record is kept until one hour after its token expires, then dropped at
 the next mint. A request can only be made while the token is valid and is
 given up 10 minutes after creation, so the hour covers it with room for
@@ -537,15 +543,18 @@ request whose token was minted before the restart stays Pending as
 Each request left Pending is logged once at info with the reason and the
 token id, and counted. The approval condition has the reason
 `OneAutoscalerProviderApprove` and a message naming the VM. A failed
-approval write is retried inside the 10 minutes and counted in
-`one_autoscaler_csr_errors_total`, as for serving CSRs. One still failing
-when the window closes is logged as `csr approval gave up` and counted
-there (once more after conflicts), not as a rejection. Metrics:
+approval write is retried inside the 10 minutes, as for serving CSRs; one
+still failing when the window closes is logged as `csr approval gave up`.
+Metrics:
 
 - `one_autoscaler_csr_client_approved_total`;
 - `one_autoscaler_csr_client_rejected_total{reason}`, requests left Pending:
   `unknown_token`, `stale_token`, `too_old`, `groups`, `invalid_request`,
-  `subject`, `sans`, `usages`, `expiration`.
+  `subject`, `sans`, `usages`, `expiration`;
+- `one_autoscaler_csr_errors_total`, shared with serving CSRs: each failed
+  call except a conflict, and one more for a request given up after
+  conflicts. A request given up during the write is counted here, not in
+  `csr_client_rejected_total`.
 
 `--csr-approve` and `--csr-approve-client` are independent; either starts
 the approver. RBAC (not shipped in the Helm chart; one ClusterRole may list
@@ -570,10 +579,16 @@ rules:
 ```
 
 Admission policy. CEL cannot read the common name inside the request, but
-it can check everything around it, and that keeps both a stray binding and
-a stolen provider credential from widening the approval. Run a
-ValidatingAdmissionPolicy on UPDATE of `certificatesigningrequests/approval`
-with these rules (the pool group is the one in `--bootstrap-token-groups`):
+it can check everything around it, which keeps a stray approval binding
+from approving pool-group requests and keeps the provider to its own kind
+of request. It does not stop a stolen provider credential: with it, anyone
+can mint a pool-group token (the Secret create right), ask for any node
+name with it, and approve that request as the provider, and nothing in
+admission can see the name. Treat the provider's service account as able to
+issue any node's client certificate, and keep its RBAC grant for the time
+you need it (see Bootstrap tokens). Run a ValidatingAdmissionPolicy on
+UPDATE of `certificatesigningrequests/approval` with these rules (the pool
+group is the one in `--bootstrap-token-groups`):
 
 - the provider's service account may add an Approved condition to a
   `kubernetes.io/kube-apiserver-client-kubelet` request only when
@@ -584,14 +599,27 @@ with these rules (the pool group is the one in `--bootstrap-token-groups`):
   Approved condition to a request whose `spec.groups` contains the pool
   group. Denying one stays possible.
 
-Rollout order: first the cluster side (the RBAC, the admission policy, and
-the CSR create right of the pool group), then the token group change
-(`--bootstrap-token-groups`) and `--csr-approve-client` together, in one
-provider rollout, since the provider refuses the flag while the old group
-is set. Tokens minted before that rollout keep the old
-group until they expire (at most the TTL), and their nodes join the old
-way meanwhile. Roll back in reverse: the provider first, flag off and the
-old group together, then the policy and the RBAC.
+Rollout order:
+
+1. The cluster side: the RBAC above, the approval policy, the binding of
+   `system:node-bootstrapper` to the pool group, and the token Secret
+   policy (see Bootstrap tokens), which pins `auth-extra-groups` as base64
+   and must accept the new group. Either let it accept both the old and
+   the new value during the switch and only the new one afterwards, or
+   change it in the same step as the provider with no scale-up in flight.
+2. The token group change (`--bootstrap-token-groups`) and
+   `--csr-approve-client` together, in one provider rollout, since the
+   provider refuses the flag while the old group is set. Tokens minted
+   before it keep the old group until they expire (at most the TTL), and
+   their nodes join the old way meanwhile.
+
+Roll back in reverse: the provider first, flag off and the old group
+together, then the token Secret policy back to the old value (the same
+both-values or no-scale-up choice), then the approval policy, the binding
+and the RBAC. Roll back with no scale-up in flight: a VM mid-join holds a
+pool-group token, the flag is now off and the policy denies every other
+approver, so its request stays Pending and cluster-autoscaler removes the
+VM after `--max-node-provision-time`.
 
 ## Bootstrap tokens
 
@@ -656,7 +684,8 @@ CREATE:
 - no data keys other than `token-id`, `token-secret`, `expiration`,
   `usage-bootstrap-authentication`, `auth-extra-groups` and `description`,
   and `token-id`, `token-secret` and `expiration` present;
-- `auth-extra-groups` equal to the group you allow and
+- `auth-extra-groups` equal to the group you allow (during a group switch,
+  either of two; see the rollout under Client CSR approval) and
   `usage-bootstrap-authentication` equal to `true`, both compared as their
   base64 encodings (see below);
 - the label `app.kubernetes.io/managed-by=one-autoscaler-provider`;
@@ -680,9 +709,11 @@ lets whoever holds it obtain a client certificate for any node name. The
 fence cannot prevent that, since it is what the token is for. A per-VM token
 shrinks the window to the TTL and keeps one VM's token from outliving it, but
 keep the TTL short and the group list narrow. Client CSR approval
-(`--csr-approve-client`, above) closes it: the pool tokens then sit in a
-group with no auto-approval, and the provider approves each only for its
-own VM's node name.
+(`--csr-approve-client`, above) closes it for a token taken from a pool VM:
+the pool tokens then sit in a group with no auto-approval, and the provider
+approves each only for its own VM's node name. It does not close it for
+whoever holds the provider's service account credential, who can mint a
+pool token and approve any name; that is why the grant should be short.
 
 ## Configuring cluster-autoscaler
 

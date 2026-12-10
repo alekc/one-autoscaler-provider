@@ -158,9 +158,19 @@ ValidatingAdmissionPolicy on UPDATE of
   Approved condition to a request whose `spec.groups` contains the pool
   group.
 
-Roll out the RBAC and the policy first, then change `bootstrapToken.groups`
-and turn on `args.csr-approve-client` in the same upgrade; roll back in
-reverse. `chart/ci-values-bootstrap.yaml` shows the values.
+The policy does not stop a stolen provider credential, which can mint a
+pool token and approve any node name with it; keep the RBAC grant short.
+
+Roll out the cluster side first: the RBAC, the approval policy, a binding
+of the `system:node-bootstrapper` ClusterRole to the pool group (so the
+kubelet can create its CSR), and the token Secret policy accepting the new
+`auth-extra-groups` value (both values during the switch, or switched in
+the same step with no scale-up in flight). Then change
+`bootstrapToken.groups` and turn on `args.csr-approve-client` in the same
+upgrade. Roll back in reverse, with no scale-up in flight: a VM mid-join
+holds a pool-group token that nothing approves once the flag is off, and
+cluster-autoscaler removes it after `--max-node-provision-time`.
+`chart/ci-values-bootstrap.yaml` shows the values.
 
 With `workerConfigDelivery: talos-api` the provider pushes the worker config
 to each new VM's Talos API on port 50000 instead of writing it to `USER_DATA`
