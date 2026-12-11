@@ -33,6 +33,32 @@
       "matchManagers": ["gomod"],
       "matchPackageNames": ["k8s.io/api", "k8s.io/apimachinery", "k8s.io/client-go"],
       "allowedVersions": "/^v?0\\.36\\./"
+    },
+    {
+      "description": "contracttest copies cluster-autoscaler's replace block and k8s.io pins; they move with hack/cluster-autoscaler-version",
+      "matchManagers": ["gomod"],
+      "matchFileNames": ["contracttest/go.mod"],
+      "matchDepTypes": ["replace"],
+      "enabled": false
+    },
+    {
+      "description": "Same: contracttest's k8s.io requires stay with the replace block",
+      "matchManagers": ["gomod"],
+      "matchFileNames": ["contracttest/go.mod"],
+      "matchPackageNames": ["k8s.io/**"],
+      "enabled": false
+    },
+    {
+      "description": "goca is pinned to the OpenNebula release the calls were checked against; digests would track master",
+      "matchManagers": ["gomod"],
+      "matchPackageNames": ["github.com/OpenNebula/one/**"],
+      "enabled": false
+    },
+    {
+      "description": "Talos machinery follows the cluster's Talos minor",
+      "matchManagers": ["gomod"],
+      "matchPackageNames": ["github.com/siderolabs/talos/pkg/machinery"],
+      "allowedVersions": "/^v?1\\.13\\./"
     }
   ]
 }
