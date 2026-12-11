@@ -55,6 +55,12 @@
       "enabled": false
     },
     {
+      "description": "A Go minor moves the build image and go.mod's toolchain together, by hand: CI tests on go.mod's",
+      "matchDepNames": ["golang", "go"],
+      "matchUpdateTypes": ["minor"],
+      "automerge": false
+    },
+    {
       "description": "Talos machinery follows the cluster's Talos minor",
       "matchManagers": ["gomod"],
       "matchPackageNames": ["github.com/siderolabs/talos/pkg/machinery"],
