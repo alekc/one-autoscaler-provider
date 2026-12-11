@@ -1,0 +1,38 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["github>alekc/renovate-config:ci-automerge"],
+  "postUpdateOptions": ["gomodTidy"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "cluster-autoscaler release whose externalgrpc protocol proto/ copies",
+      "managerFilePatterns": ["/^hack/cluster-autoscaler-version$/"],
+      "matchStrings": ["^(?<currentValue>\\d+\\.\\d+\\.\\d+)\\s*$"],
+      "datasourceTemplate": "github-tags",
+      "depNameTemplate": "kubernetes/autoscaler",
+      "extractVersionTemplate": "^cluster-autoscaler-(?<version>\\d+\\.\\d+\\.\\d+)$",
+      "versioningTemplate": "semver"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Moved by hand with hack/cluster-autoscaler-version (README, Upgrading cluster-autoscaler)",
+      "matchManagers": ["gomod"],
+      "matchPackageNames": ["k8s.io/autoscaler/**"],
+      "enabled": false
+    },
+    {
+      "description": "Stay on the cluster's cluster-autoscaler minor; a new minor is a manual bump",
+      "matchManagers": ["custom.regex"],
+      "matchPackageNames": ["kubernetes/autoscaler"],
+      "allowedVersions": "/^1\\.36\\./",
+      "automerge": false
+    },
+    {
+      "description": "Kubernetes client libraries follow the cluster's minor",
+      "matchManagers": ["gomod"],
+      "matchPackageNames": ["k8s.io/api", "k8s.io/apimachinery", "k8s.io/client-go"],
+      "allowedVersions": "/^v?0\\.36\\./"
+    }
+  ]
+}
