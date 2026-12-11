@@ -57,6 +57,11 @@
     {
       "description": "A Go minor moves the build image and go.mod's toolchain together, by hand: CI tests on go.mod's",
       "matchDepNames": ["golang", "go"],
+      "separateMinorPatch": true
+    },
+    {
+      "description": "Only the Go minor waits for a person; its patches keep merging",
+      "matchDepNames": ["golang", "go"],
       "matchUpdateTypes": ["minor"],
       "automerge": false
     },
