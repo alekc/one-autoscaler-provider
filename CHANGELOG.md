@@ -72,6 +72,10 @@
   CA, a good certificate) and a contract test for a provider restart.
 - A `govulncheck` job in CI for both modules.
 - README sections on turning on mTLS and on availability.
+- `hack/cluster-autoscaler-version` and a `proto-drift` CI job that fails when
+  `proto/` or `contracttest`'s cluster-autoscaler pin no longer match that
+  release. Renovate (`renovate.json`) proposes patch releases of the pinned
+  minor there, and keeps Go modules, actions and the Dockerfile current.
 
 ### Changed
 
@@ -81,8 +85,10 @@
   when the first list fails.
 - The `bootstrap token minted` log line also carries the VM `name`, and the
   CSR approver's `csr approved` and `csr not approved` lines the `signer`.
-- The Go toolchain is pinned to go1.26.11 in both modules, and the image
-  builder is pinned to that version by digest.
+- The Go toolchain is pinned to go1.26.12 in both modules, and the image
+  builder is pinned to that version by digest. With golang.org/x/net
+  v0.64.0 this fixes GO-2026-7037, GO-2026-7039, GO-2026-7049, GO-2026-7051
+  and GO-2026-7052, reachable through the OpenNebula client.
 - The chart no longer refuses `clusterAutoscaler.cloudConfig.create` with the
   `tls-*` args. It now requires `cloudConfig.tls` then, requires the three
   paths together, and refuses them without the `tls-*` args.

@@ -5,9 +5,10 @@ cloud provider on top of OpenNebula. It manages one node group of Talos worker
 VMs: cluster-autoscaler asks for N more nodes, this service creates VMs in
 OpenNebula, and deletes them again on scale-down.
 
-The wire protocol is the one shipped with cluster-autoscaler 1.36.2
-(`proto/`, copied unchanged). The server does not import the
-cluster-autoscaler module.
+The wire protocol is the one shipped with the cluster-autoscaler release in
+`hack/cluster-autoscaler-version` (`proto/`, copied unchanged; see
+[Upgrading cluster-autoscaler](#upgrading-cluster-autoscaler)). The server does
+not import the cluster-autoscaler module.
 
 ## How a VM is created
 
@@ -787,6 +788,45 @@ not through the API, so the first release needs these steps once:
 
 Later releases reuse the packages and keep their visibility.
 
+## Upgrading cluster-autoscaler
+
+Run the provider against the cluster-autoscaler minor that matches the
+cluster's Kubernetes minor. `hack/cluster-autoscaler-version` names the
+release the provider is built and tested against, and the `proto-drift` CI job
+(`hack/check-ca-proto.sh`) fails unless both hold:
+
+- `proto/externalgrpc.proto`, `externalgrpc.pb.go` and
+  `externalgrpc_grpc.pb.go` are byte for byte the files under
+  `cluster-autoscaler/cloudprovider/externalgrpc/protos/` at tag
+  `cluster-autoscaler-<version>`;
+- `contracttest/go.mod` pins `k8s.io/autoscaler/cluster-autoscaler` (and its
+  `apis` replace) to that tag's commit.
+
+Renovate opens a pull request when a patch release of the pinned minor comes
+out. It changes only the version file, so `proto-drift` fails and the pull
+request never merges by itself. To finish it, or to move to a new minor by
+hand:
+
+1. Set `hack/cluster-autoscaler-version` to the release (Renovate's pull
+   request already has), then copy the three files from the tag into `proto/`
+   unchanged.
+2. In `contracttest/go.mod`, replace the `replace` block with the one in
+   `cluster-autoscaler/go.mod` at the tag (Go ignores a dependency's replaces,
+   and Renovate leaves this module's `k8s.io` pins alone), except its
+   `k8s.io/autoscaler/cluster-autoscaler/apis => ./apis` line: keep that one
+   as `=> k8s.io/autoscaler/cluster-autoscaler/apis <the tag's pseudo-version>`,
+   since `./apis` does not exist here. Then run
+   `go get k8s.io/autoscaler/cluster-autoscaler@<commit>` and `go mod tidy`.
+3. Run the tests and the contract test. A proto change that adds fields is
+   wire compatible (proto3 ignores unknown fields), but read the diff: a new
+   field may be something cluster-autoscaler now expects the provider to fill.
+4. For a new minor, change `allowedVersions` for `kubernetes/autoscaler` and for
+   the `k8s.io` client libraries in `renovate.json`, and for
+   `github.com/siderolabs/talos/pkg/machinery` when the cluster's Talos minor
+   moves.
+5. Release (above) if the provider's code or dependencies changed. The
+   deployment then moves the cluster-autoscaler image and the provider together.
+
 ## Build and test
 
 ```sh
@@ -799,7 +839,7 @@ docker build -t one-autoscaler-provider:dev .
 
 `contracttest/` is a separate module. It builds `cmd/fake-one-server` (the
 service over an in-memory OpenNebula, not part of the image) and drives it
-through cluster-autoscaler 1.36.2's own externalgrpc client. It lives in its own
+through the pinned cluster-autoscaler release's own externalgrpc client. It lives in its own
 module because both sides register the same protobuf package, so they cannot
 share a process, and so this module stays free of the cluster-autoscaler
 dependency.
