@@ -807,12 +807,16 @@ out. It changes only the version file, so `proto-drift` fails and the pull
 request never merges by itself. To finish it, or to move to a new minor by
 hand:
 
-1. Copy the three files from the tag into `proto/` unchanged.
+1. Set `hack/cluster-autoscaler-version` to the release (Renovate's pull
+   request already has), then copy the three files from the tag into `proto/`
+   unchanged.
 2. In `contracttest/go.mod`, replace the `replace` block with the one in
    `cluster-autoscaler/go.mod` at the tag (Go ignores a dependency's replaces,
-   and Renovate leaves this module's `k8s.io` pins alone), then run
-   `go get k8s.io/autoscaler/cluster-autoscaler@<commit>`, point the `apis`
-   replace at the same commit, and `go mod tidy`.
+   and Renovate leaves this module's `k8s.io` pins alone), except its
+   `k8s.io/autoscaler/cluster-autoscaler/apis => ./apis` line: keep that one
+   as `=> k8s.io/autoscaler/cluster-autoscaler/apis <the tag's pseudo-version>`,
+   since `./apis` does not exist here. Then run
+   `go get k8s.io/autoscaler/cluster-autoscaler@<commit>` and `go mod tidy`.
 3. Run the tests and the contract test. A proto change that adds fields is
    wire compatible (proto3 ignores unknown fields), but read the diff: a new
    field may be something cluster-autoscaler now expects the provider to fill.

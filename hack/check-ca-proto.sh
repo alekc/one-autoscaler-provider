@@ -34,14 +34,15 @@ if [[ $(jq -r .object.type <<<"$obj") == tag ]]; then
 fi
 [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "cannot resolve $tag to a commit" >&2; exit 1; }
 
-# Effective version per module: the replace that applies to the required
-# version wins; one to a local path or another module never matches the tag.
+# Effective version per module, as Go picks it: a replace for the required
+# version, else a wildcard one. A local path or another module always fails.
 mod=$(cd "$root/contracttest" && go mod edit -json)
 for m in k8s.io/autoscaler/cluster-autoscaler k8s.io/autoscaler/cluster-autoscaler/apis; do
   v=$(jq -r --arg m "$m" '
     (first((.Require // [])[] | select(.Path == $m) | .Version) // null) as $req
-    | (first((.Replace // [])[] | select(.Old.Path == $m
-        and (.Old.Version == null or .Old.Version == $req))) // null) as $rep
+    | ([(.Replace // [])[] | select(.Old.Path == $m and .Old.Version == $req)]
+       + [(.Replace // [])[] | select(.Old.Path == $m and .Old.Version == null)]
+       | first // null) as $rep
     | if $rep != null then
         if $rep.New.Path == $m and ($rep.New.Version // "") != "" then $rep.New.Version
         else "replaced by " + $rep.New.Path end
@@ -49,7 +50,7 @@ for m in k8s.io/autoscaler/cluster-autoscaler k8s.io/autoscaler/cluster-autoscal
   if [[ -z $v ]]; then
     echo "contracttest/go.mod: no $m" >&2; fail=1; continue
   fi
-  if [[ ${v##*-} != "${sha:0:12}" ]]; then
+  if ! [[ $v =~ ^v0\.0\.0-[0-9]{14}-${sha:0:12}$ ]]; then
     echo "contracttest/go.mod: $m at $v, not $tag (${sha:0:12})" >&2
     fail=1
   fi
