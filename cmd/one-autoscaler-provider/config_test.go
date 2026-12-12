@@ -63,6 +63,27 @@ func TestParseSettingsNodeGC(t *testing.T) {
 	}
 }
 
+func TestParseSettingsVCPU(t *testing.T) {
+	env := func(key string) string {
+		if key == "ONE_AUTOSCALER_VCPU" {
+			return "12"
+		}
+		return ""
+	}
+	s, err := parseSettings(fullArgs(), env, readOK)
+	if err != nil || s.Group.VCPU != 12 {
+		t.Fatalf("vCPU from environment: %v %+v", err, s)
+	}
+	s, err = parseSettings(append(fullArgs(), "--cpu=8", "--vcpu=16"), env, readOK)
+	if err != nil || s.Group.CPU != 8 || s.Group.VCPU != 16 {
+		t.Fatalf("CPU and vCPU from flags: %v %+v", err, s)
+	}
+	_, err = parseSettings(append(fullArgs(), "--vcpu=-1"), noEnv, readOK)
+	if err == nil || !strings.Contains(err.Error(), "vcpu must be a non-negative whole number") {
+		t.Fatalf("negative vCPU: want validation error, got %v", err)
+	}
+}
+
 func TestParseSettingsCSRApprove(t *testing.T) {
 	s, err := parseSettings(fullArgs(), noEnv, readOK)
 	if err != nil || s.CSRApprove {

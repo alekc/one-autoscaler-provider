@@ -4,6 +4,9 @@
 
 ### Added
 
+- `--vcpu` (chart `args.vcpu`) sets the guest vCPU count independently of
+  the OpenNebula CPU reservation. Omit it to keep using `--cpu` for both.
+
 - Node client CSR approval, opt in with `--csr-approve-client` (chart
   `args.csr-approve-client`). A pool token in a group bound to node-client
   auto-approval could get a client certificate for any node name; with the

@@ -27,9 +27,13 @@ const bareContextTemplate = "CONTEXT=[\n  NETWORK=\"YES\",\n  SET_HOSTNAME=\"$NA
 // allocateTemplate renders the VM template for one worker. It carries only
 // attributes a non-admin user may set.
 func (c *Config) allocateTemplate(name string) string {
+	vcpu := c.VCPU
+	if vcpu == 0 {
+		vcpu = c.CPU
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "NAME=%s\n", quote(name))
-	fmt.Fprintf(&b, "CPU=%d\nVCPU=%d\nMEMORY=%d\n", c.CPU, c.CPU, c.MemoryMB)
+	fmt.Fprintf(&b, "CPU=%d\nVCPU=%d\nMEMORY=%d\n", c.CPU, vcpu, c.MemoryMB)
 	b.WriteString("CPU_MODEL=[ MODEL=\"host-passthrough\" ]\n")
 	b.WriteString("OS=[ ARCH=\"x86_64\", BOOT=\"disk0\" ]\n")
 	fmt.Fprintf(&b, "DISK=[ IMAGE_ID=\"%d\"", c.DiskImage)

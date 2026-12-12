@@ -145,7 +145,8 @@ func parseSettings(args []string, env func(string) string, readFile func(string)
 	taintEffect := f.str("pool-taint-effect", "NoSchedule",
 		"effect of the pool taint on the template node: NoSchedule or PreferNoSchedule")
 	prefix := f.str("name-prefix", "", "VM name prefix (membership rule)")
-	cpu := f.int("cpu", 0, "CPU and VCPU of each VM (whole number)")
+	cpu := f.int("cpu", 0, "OpenNebula CPU reservation of each VM (whole number)")
+	vcpu := f.int("vcpu", 0, "guest vCPUs of each VM (0 uses --cpu)")
 	mem := f.int("memory-mb", 0, "memory of each VM in MB")
 	image := f.int("disk-image-id", 0, "image id of the system disk")
 	diskSize := f.int("disk-size-mb", 0, "system disk size in MB (0 keeps the image size)")
@@ -223,7 +224,7 @@ func parseSettings(args []string, env func(string) string, readFile func(string)
 	s.Group = provider.Config{
 		GroupID: *group, PoolLabel: *poolLabel, Pool: *pool, PoolTaintEffect: *taintEffect,
 		Min: *minSize, Max: *maxSize, Prefix: *prefix,
-		CPU: *cpu, MemoryMB: *mem, DiskImage: *image, DiskSizeMB: *diskSize,
+		CPU: *cpu, VCPU: *vcpu, MemoryMB: *mem, DiskImage: *image, DiskSizeMB: *diskSize,
 		SystemDS: *sysDS, VNet: *vnet, VMGroup: *vmGroup, VMRole: *vmRole,
 		WorkerConfig: wc, KeepOnHold: !*release, NodeCPU: *nodeCPU, NodeMemory: *nodeMem, NodePods: *nodePods,
 		ExtraLabels: extra, PlacementTimeout: *placement, StaleBound: *stale,

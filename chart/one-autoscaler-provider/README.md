@@ -29,6 +29,7 @@ value at `helm template` / `install` time.
 | `existingSecrets.one` | required | Secret with keys `endpoint` (XML-RPC URL, passed as `ONE_AUTOSCALER_XMLRPC_ENDPOINT`) and `auth` (`user:password`, mounted as the `--auth-file`) |
 | `existingSecrets.worker` | required | Secret with key `worker.yaml`, mounted as the `--worker-config-file` |
 | `args` | required keys below | provider flags without dashes, rendered as `--key=value`; `node-gc`, `csr-approve`, `csr-approve-client` and `release` are booleans; `csr-approve-client` needs `bootstrapToken.ttl` and `bootstrapToken.groups` without `system:bootstrappers:nodes` |
+| `args.vcpu` | `0` | guest vCPUs per VM; omit or set to `0` to use `args.cpu` |
 | `workerConfigDelivery` | `user-data` | `user-data` or `talos-api`: how a new VM gets its worker config (see below); rendered as `--worker-config-delivery`, which the schema refuses in `args` |
 | `allowUnauthenticatedGRPC` | `false` | allow plain gRPC with no NetworkPolicy (see below) |
 | `ports.grpc`, `ports.metrics` | `8086`, `8080` | container and Service ports |

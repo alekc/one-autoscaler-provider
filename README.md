@@ -261,7 +261,8 @@ missing.
 | `--pool` | required | value of the pool label and taint |
 | `--pool-taint-effect` | `NoSchedule` | effect of the pool taint on the template node: `NoSchedule` or `PreferNoSchedule`; must match the taint the Talos worker config registers |
 | `--name-prefix` | required | VM name prefix, the membership rule |
-| `--cpu`, `--memory-mb` | required | CPU and VCPU (a whole number), memory of each VM |
+| `--cpu`, `--memory-mb` | required | OpenNebula CPU reservation (a whole number) and memory of each VM |
+| `--vcpu` | `0` | guest vCPUs per VM; `0` uses `--cpu` |
 | `--disk-image-id` | required | image of the system disk |
 | `--disk-size-mb` | `0` | disk size (0 keeps the image size) |
 | `--system-ds-id` | required | system datastore (`SCHED_DS_REQUIREMENTS`) |

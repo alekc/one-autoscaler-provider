@@ -70,7 +70,8 @@ type Config struct {
 	Max             int
 	Prefix          string // VM name prefix, e.g. "pool-a-"
 
-	CPU        int // CPU and VCPU, a whole number
+	CPU        int // OpenNebula CPU reservation
+	VCPU       int // Guest vCPUs; zero uses CPU
 	MemoryMB   int
 	DiskImage  int
 	DiskSizeMB int
@@ -173,6 +174,9 @@ func (c *Config) Validate() error {
 	}
 	if c.CPU <= 0 {
 		bad("cpu must be a positive whole number")
+	}
+	if c.VCPU < 0 {
+		bad("vcpu must be a non-negative whole number")
 	}
 	if c.MemoryMB <= 0 {
 		bad("memory must be > 0")

@@ -60,6 +60,15 @@ func TestAllocateTemplateOptionalParts(t *testing.T) {
 	}
 }
 
+func TestAllocateTemplateSeparatesCPUAndVCPU(t *testing.T) {
+	cfg := testConfig()
+	cfg.CPU, cfg.VCPU = 8, 16
+	tpl := cfg.allocateTemplate("pool-a-abc123")
+	if !strings.Contains(tpl, "\nCPU=8\nVCPU=16\n") {
+		t.Fatalf("template does not separate CPU reservation from guest vCPUs:\n%s", tpl)
+	}
+}
+
 func TestContextTemplateKeepsNetworkAndHostname(t *testing.T) {
 	ctx := contextTemplate("QUJD")
 	for _, want := range []string{`NETWORK="YES"`, `SET_HOSTNAME="$NAME"`, `USER_DATA="QUJD"`} {

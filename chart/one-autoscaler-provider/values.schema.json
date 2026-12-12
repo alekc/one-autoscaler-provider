@@ -50,6 +50,7 @@
         }
       },
       "properties": {
+        "vcpu": { "type": "integer", "minimum": 0 },
         "node-gc": { "type": "boolean" },
         "csr-approve": { "type": "boolean" },
         "csr-approve-client": { "type": "boolean" },
